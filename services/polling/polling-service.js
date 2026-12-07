@@ -8,6 +8,7 @@ const apiKeyModel = require('../../db/models/api-key');
 const userModel = require('../../db/models/user');
 const { logger } = require('../../utils/logger');
 const { getConnection } = require('../../db/schema');
+const { writeCachedRow } = require('../../db/cached-data');
 
 /**
  * Polling Service for Torn API data
@@ -406,10 +407,7 @@ class PollingService {
       
       // Store data in cached_data table
       return new Promise((resolve, reject) => {
-        db.run(`
-          INSERT OR REPLACE INTO cached_data (user_id, data_type, data, expires_at, created_at)
-          VALUES (?, ?, ?, ?, ?)
-        `, [
+        writeCachedRow(db, [
           userId,
           dataType,
           JSON.stringify(data),
@@ -451,10 +449,7 @@ class PollingService {
       // Store data in cached_data table
       // Note: we use a special user_id of 0 for global faction data
       return new Promise((resolve, reject) => {
-        db.run(`
-          INSERT OR REPLACE INTO cached_data (user_id, data_type, data, expires_at, created_at)
-          VALUES (?, ?, ?, ?, ?)
-        `, [
+        writeCachedRow(db, [
           0, // Special user_id for global data
           dataType,
           JSON.stringify(data),
@@ -495,10 +490,7 @@ class PollingService {
       // Store data in cached_data table
       // Note: we use a special user_id of 0 for global Torn data
       return new Promise((resolve, reject) => {
-        db.run(`
-          INSERT OR REPLACE INTO cached_data (user_id, data_type, data, expires_at, created_at)
-          VALUES (?, ?, ?, ?, ?)
-        `, [
+        writeCachedRow(db, [
           0, // Special user_id for global data
           dataType,
           JSON.stringify(data),

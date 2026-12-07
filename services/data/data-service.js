@@ -7,6 +7,7 @@ const TornApiClient = require('../torn-api/client');
 const apiKeyModel = require('../../db/models/api-key');
 const { logger } = require('../../utils/logger');
 const { getConnection } = require('../../db/schema');
+const { FRESH, NEWEST_FIRST, writeCachedRow } = require('../../db/cached-data');
 
 /**
  * Data Service for accessing cached Torn API data
@@ -177,7 +178,8 @@ class DataService {
         db.get(`
           SELECT data
           FROM cached_data
-          WHERE user_id = ? AND data_type = ? AND expires_at > datetime('now')
+          WHERE user_id = ? AND data_type = ? AND ${FRESH}
+          ORDER BY ${NEWEST_FIRST}
           LIMIT 1
         `, [userId, dataType], (err, row) => {
           db.close();
@@ -224,7 +226,8 @@ class DataService {
         db.get(`
           SELECT data
           FROM cached_data
-          WHERE user_id = 0 AND data_type = ? AND expires_at > datetime('now')
+          WHERE user_id = 0 AND data_type = ? AND ${FRESH}
+          ORDER BY ${NEWEST_FIRST}
           LIMIT 1
         `, [dataType], (err, row) => {
           db.close();
@@ -270,7 +273,8 @@ class DataService {
         db.get(`
           SELECT data
           FROM cached_data
-          WHERE user_id = 0 AND data_type = ? AND expires_at > datetime('now')
+          WHERE user_id = 0 AND data_type = ? AND ${FRESH}
+          ORDER BY ${NEWEST_FIRST}
           LIMIT 1
         `, [dataType], (err, row) => {
           db.close();
@@ -317,10 +321,7 @@ class DataService {
       return new Promise((resolve, reject) => {
         const db = getConnection();
         
-        db.run(`
-          INSERT OR REPLACE INTO cached_data (user_id, data_type, data, expires_at, created_at)
-          VALUES (?, ?, ?, ?, ?)
-        `, [
+        writeCachedRow(db, [
           userId,
           dataType,
           JSON.stringify(data),
@@ -361,10 +362,7 @@ class DataService {
       return new Promise((resolve, reject) => {
         const db = getConnection();
         
-        db.run(`
-          INSERT OR REPLACE INTO cached_data (user_id, data_type, data, expires_at, created_at)
-          VALUES (?, ?, ?, ?, ?)
-        `, [
+        writeCachedRow(db, [
           0, // Special user_id for global data
           dataType,
           JSON.stringify(data),
@@ -404,10 +402,7 @@ class DataService {
       return new Promise((resolve, reject) => {
         const db = getConnection();
         
-        db.run(`
-          INSERT OR REPLACE INTO cached_data (user_id, data_type, data, expires_at, created_at)
-          VALUES (?, ?, ?, ?, ?)
-        `, [
+        writeCachedRow(db, [
           0, // Special user_id for global data
           dataType,
           JSON.stringify(data),

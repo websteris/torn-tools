@@ -46,7 +46,8 @@ beforeAll((done) => {
       assaulting_faction INTEGER,
       defending_faction INTEGER,
       raiding_faction INTEGER
-    )`, done);
+    )`);
+    db.run('CREATE TABLE faction_war_factions (war_id INTEGER, faction_id INTEGER)', done);
   });
   getConnection.mockReturnValue(db);
 });

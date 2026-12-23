@@ -6,6 +6,13 @@
 const { logger } = require('../../utils/logger');
 const { getConnection } = require('../../db/schema');
 
+// A war involves a faction when it is on either side. Ranked wars keep their
+// sides in faction_war_factions; faction_id is only whoever was polled last, so
+// with both sides tracked the war would otherwise go missing for one of them.
+const INVOLVES_FACTION = `(faction_id = ? OR assaulting_faction = ? OR defending_faction = ? OR raiding_faction = ?
+        OR (war_type = 'ranked' AND war_id IN (SELECT war_id FROM faction_war_factions WHERE faction_id = ?)))`;
+const involvesParams = (factionId) => Array(5).fill(factionId);
+
 /**
  * Process war data from faction data
  * @param {number} factionId - Faction ID
@@ -33,6 +40,13 @@ async function processWarData(factionId, factionData) {
     if (factionData.ranked_wars && Object.keys(factionData.ranked_wars).length > 0) {
       for (const [warId, warData] of Object.entries(factionData.ranked_wars)) {
         await processSpecificWarData(factionId, warId, 'ranked', warData, now);
+      }
+    }
+    
+    for (const warType of ['territory', 'raid', 'ranked']) {
+      const wars = factionData[`${warType}_wars`];
+      if (wars) {
+        await closeEndedWars(factionId, warType, Object.keys(wars));
       }
     }
     
@@ -109,6 +123,38 @@ async function processSpecificWarData(factionId, warId, warType, warData, timest
   } catch (error) {
     logger.error(`Error processing specific war data for war ${warId}: ${error.message}`);
   }
+}
+
+/**
+ * Torn only lists current wars, so a war that ends just disappears from the
+ * list. Give such a war the current time as its end, otherwise it stays active.
+ * @param {number} factionId - Faction ID
+ * @param {string} warType - Type of war ('territory', 'raid', 'ranked')
+ * @param {Array<string>} currentWarIds - Wars of this type Torn still lists
+ * @returns {Promise<void>}
+ */
+async function closeEndedWars(factionId, warType, currentWarIds) {
+  const db = getConnection();
+  
+  return new Promise((resolve, reject) => {
+    db.run(`
+      UPDATE faction_wars SET end_time = ?
+      WHERE war_type = ? AND end_time = 0 AND ${INVOLVES_FACTION}
+      AND war_id NOT IN (${currentWarIds.map(() => '?').join(', ')})
+    `, [
+      Math.floor(Date.now() / 1000),
+      warType,
+      ...involvesParams(factionId),
+      ...currentWarIds.map(Number)
+    ], (err) => {
+      db.close();
+      if (err) {
+        reject(err);
+        return;
+      }
+      resolve();
+    });
+  });
 }
 
 /**
@@ -195,10 +241,10 @@ async function getActiveWars(factionId) {
     return new Promise((resolve, reject) => {
       db.all(`
         SELECT * FROM faction_wars
-        WHERE (faction_id = ? OR assaulting_faction = ? OR defending_faction = ? OR raiding_faction = ?)
+        WHERE ${INVOLVES_FACTION}
         AND (end_time = 0 OR end_time > ?)
         ORDER BY start_time DESC
-      `, [factionId, factionId, factionId, factionId, Math.floor(Date.now() / 1000)], (err, rows) => {
+      `, [...involvesParams(factionId), Math.floor(Date.now() / 1000)], (err, rows) => {
         db.close();
         if (err) {
           logger.error(`Error getting active wars: ${err.message}`);
@@ -227,10 +273,10 @@ async function getWarHistory(factionId, limit = 10) {
     return new Promise((resolve, reject) => {
       db.all(`
         SELECT * FROM faction_wars 
-        WHERE (faction_id = ? OR assaulting_faction = ? OR defending_faction = ? OR raiding_faction = ?)
+        WHERE ${INVOLVES_FACTION}
         ORDER BY start_time DESC
         LIMIT ?
-      `, [factionId, factionId, factionId, factionId, limit], (err, rows) => {
+      `, [...involvesParams(factionId), limit], (err, rows) => {
         db.close();
         if (err) {
           logger.error(`Error getting war history: ${err.message}`);

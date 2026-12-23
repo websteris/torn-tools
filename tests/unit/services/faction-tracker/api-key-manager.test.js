@@ -30,7 +30,6 @@ describe('Module: ApiKeyManager', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    apiKeyManager.clearAllKeyCaches();
 
     mockDb = {
       all: jest.fn((query, params, callback) => callback(null, [{ id: 7, user_id: 2 }])),

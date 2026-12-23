@@ -8,14 +8,24 @@ const { assertTornOk } = require('../torn-api/assert-ok');
 const apiKeyModel = require('../../db/models/api-key');
 const { logger } = require('../../utils/logger');
 const { getConnection } = require('../../db/schema');
-const { FRESH, NEWEST_FIRST, writeCachedRow } = require('../../db/cached-data');
+const { FRESH, NEWEST_FIRST, writeCachedRow, expirationMs } = require('../../db/cached-data');
+const { forbidden } = require('../../middleware/errors');
+
+// cached_data.user_id of rows every user may read
+const SHARED = 0;
+
+// Faction selections Torn gives to any key. Everything else depends on whose key
+// asks, so it is fetched with the user's own key and cached for that user only.
+const PUBLIC_FACTION_SELECTIONS = ['basic'];
 
 /**
  * Data Service for accessing cached Torn API data
  */
 class DataService {
   constructor() {
-    this.apiClient = new TornApiClient();
+    // cached_data is the cache here. The client's own 60 s memory cache would
+    // answer an explicit bypass, and store an old answer again as if it were new.
+    this.apiClient = new TornApiClient({ useCache: false });
   }
 
   /**
@@ -73,7 +83,7 @@ class DataService {
    * @param {Array<string>} selections - API selections to fetch
    * @param {Object} options - Additional options
    * @param {boolean} [options.bypassCache=false] - Whether to bypass cache
-   * @param {number} [options.userId] - User ID to get API key from
+   * @param {number} [options.userId] - User who asks; private selections need their own API key
    * @returns {Promise<Object>} Faction data
    */
   async getFactionData(factionId, selections, options = {}) {
@@ -83,10 +93,17 @@ class DataService {
       throw new Error('Missing required parameters');
     }
     
+    const isPublic = selections.every((s) => PUBLIC_FACTION_SELECTIONS.includes(s));
+    const cacheOwner = isPublic ? SHARED : userId;
+    
+    if (!isPublic && !userId) {
+      throw new Error('Private faction data needs a user ID');
+    }
+    
     try {
       // Check cache first unless bypass is requested
       if (!bypassCache) {
-        const cachedData = await this._getCachedFactionData(factionId, selections);
+        const cachedData = await this._getCachedFactionData(factionId, selections, cacheOwner);
         
         if (cachedData) {
           logger.debug(`Retrieved cached faction data for ${factionId}: ${selections.join(',')}`);
@@ -95,7 +112,13 @@ class DataService {
       }
       
       // Get API key
-      const apiKey = await this._getApiKey(userId);
+      const apiKey = isPublic
+        ? await this._getApiKey(userId)
+        : await this._getUserApiKey(userId);
+      
+      if (!apiKey && !isPublic) {
+        throw forbidden('This faction data needs an active Torn API key of your own');
+      }
       
       if (!apiKey) {
         throw new Error('No valid API key found');
@@ -106,7 +129,7 @@ class DataService {
       const factionData = assertTornOk(await this.apiClient.getFactionData(apiKey, factionId, selections));
       
       // Cache the data
-      await this._cacheFactionData(factionId, selections, factionData);
+      await this._cacheFactionData(factionId, selections, factionData, cacheOwner);
       
       return factionData;
     } catch (error) {
@@ -170,10 +193,10 @@ class DataService {
    * @private
    */
   async _getCachedUserData(userId, selections) {
-    try {
+    try { // await below: a broken cache must not lose Torn's answer
       const dataType = `user_${selections.join('_')}`;
       
-      return new Promise((resolve, reject) => {
+      return await new Promise((resolve, reject) => {
         const db = getConnection();
         
         db.get(`
@@ -214,23 +237,24 @@ class DataService {
    * Get cached faction data
    * @param {number} factionId - Faction ID
    * @param {Array<string>} selections - API selections
+   * @param {number} [cacheOwner] - User the row belongs to, SHARED for public data
    * @returns {Promise<Object|null>} Cached data or null
    * @private
    */
-  async _getCachedFactionData(factionId, selections) {
+  async _getCachedFactionData(factionId, selections, cacheOwner = SHARED) {
     try {
       const dataType = `faction_${factionId}_${selections.join('_')}`;
       
-      return new Promise((resolve, reject) => {
+      return await new Promise((resolve, reject) => {
         const db = getConnection();
         
         db.get(`
           SELECT data
           FROM cached_data
-          WHERE user_id = 0 AND data_type = ? AND ${FRESH}
+          WHERE user_id = ? AND data_type = ? AND ${FRESH}
           ORDER BY ${NEWEST_FIRST}
           LIMIT 1
-        `, [dataType], (err, row) => {
+        `, [cacheOwner, dataType], (err, row) => {
           db.close();
           
           if (err) {
@@ -268,7 +292,7 @@ class DataService {
     try {
       const dataType = `torn_${selections.join('_')}`;
       
-      return new Promise((resolve, reject) => {
+      return await new Promise((resolve, reject) => {
         const db = getConnection();
         
         db.get(`
@@ -317,9 +341,9 @@ class DataService {
     try {
       const dataType = `user_${selections.join('_')}`;
       const now = new Date();
-      const expiresAt = new Date(now.getTime() + this._getExpirationTime(dataType));
+      const expiresAt = new Date(now.getTime() + expirationMs(dataType));
       
-      return new Promise((resolve, reject) => {
+      return await new Promise((resolve, reject) => {
         const db = getConnection();
         
         writeCachedRow(db, [
@@ -351,20 +375,21 @@ class DataService {
    * @param {number} factionId - Faction ID
    * @param {Array<string>} selections - API selections
    * @param {Object} data - Data to cache
+   * @param {number} [cacheOwner] - User the row belongs to, SHARED for public data
    * @returns {Promise<void>}
    * @private
    */
-  async _cacheFactionData(factionId, selections, data) {
+  async _cacheFactionData(factionId, selections, data, cacheOwner = SHARED) {
     try {
       const dataType = `faction_${factionId}_${selections.join('_')}`;
       const now = new Date();
-      const expiresAt = new Date(now.getTime() + this._getExpirationTime(dataType));
+      const expiresAt = new Date(now.getTime() + expirationMs(dataType));
       
-      return new Promise((resolve, reject) => {
+      return await new Promise((resolve, reject) => {
         const db = getConnection();
         
         writeCachedRow(db, [
-          0, // Special user_id for global data
+          cacheOwner,
           dataType,
           JSON.stringify(data),
           expiresAt.toISOString(),
@@ -398,13 +423,13 @@ class DataService {
     try {
       const dataType = `torn_${selections.join('_')}`;
       const now = new Date();
-      const expiresAt = new Date(now.getTime() + this._getExpirationTime(dataType));
+      const expiresAt = new Date(now.getTime() + expirationMs(dataType));
       
-      return new Promise((resolve, reject) => {
+      return await new Promise((resolve, reject) => {
         const db = getConnection();
         
         writeCachedRow(db, [
-          0, // Special user_id for global data
+          SHARED,
           dataType,
           JSON.stringify(data),
           expiresAt.toISOString(),
@@ -532,39 +557,6 @@ class DataService {
       logger.error(`Error in _getApiKey: ${error.message}`);
       return null;
     }
-  }
-
-  /**
-   * Get expiration time for a data type
-   * @param {string} dataType - Type of data
-   * @returns {number} Expiration time in milliseconds
-   * @private
-   */
-  _getExpirationTime(dataType) {
-    // Default to 5 minutes
-    const defaultExpiration = 5 * 60 * 1000;
-    
-    if (dataType.startsWith('user_cooldowns') || dataType.startsWith('user_bars')) {
-      return 30 * 1000; // 30 seconds
-    }
-    
-    if (dataType.startsWith('user_travel') || dataType.startsWith('user_events')) {
-      return 60 * 1000; // 1 minute
-    }
-    
-    if (dataType.startsWith('user_')) {
-      return 5 * 60 * 1000; // 5 minutes
-    }
-    
-    if (dataType.startsWith('faction_')) {
-      return 10 * 60 * 1000; // 10 minutes
-    }
-    
-    if (dataType.startsWith('torn_')) {
-      return 60 * 60 * 1000; // 1 hour
-    }
-    
-    return defaultExpiration;
   }
 }
 

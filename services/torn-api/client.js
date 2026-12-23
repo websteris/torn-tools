@@ -4,6 +4,7 @@
  */
 
 // Dependencies
+const crypto = require('crypto');
 const axios = require('axios');
 const NodeCache = require('node-cache');
 const keyGuard = require('./key-guard');
@@ -21,11 +22,13 @@ class TornApiClient {
    * @param {Object} options - Configuration options
    * @param {string} options.baseUrl - Base URL for Torn API
    * @param {number} options.defaultTtl - Default cache TTL in seconds
+   * @param {boolean} [options.useCache=true] - false: never answer from memory
    * @param {number} options.rateLimit - Maximum requests per minute
    * @param {number} options.timeout - Request timeout in milliseconds
    */
   constructor(options = {}) {
     this.baseUrl = options.baseUrl || config.tornApi.baseUrl || 'https://api.torn.com';
+    this.useCache = options.useCache !== false;
     this.cache = new NodeCache({ 
       stdTTL: options.defaultTtl || config.tornApi.cacheTtl || 60,
       checkperiod: 120
@@ -96,7 +99,7 @@ class TornApiClient {
     const cacheKey = this._getCacheKey(url, apiKey);
 
     // Check cache first unless bypass is requested
-    if (!bypassCache) {
+    if (this.useCache && !bypassCache) {
       const cachedData = this.cache.get(cacheKey);
       if (cachedData) {
         logger.debug(`Cache hit for ${url}`);
@@ -132,7 +135,7 @@ class TornApiClient {
       keyGuard.noteAnswer(apiKey, url, response.data && response.data.error);
 
       // Cache successful responses
-      if (response.data && !response.data.error) {
+      if (this.useCache && response.data && !response.data.error) {
         this.cache.set(
           cacheKey, 
           response.data, 
@@ -248,10 +251,10 @@ class TornApiClient {
    * @returns {string} Cache key
    */
   _getCacheKey(url, apiKey) {
-    // Include part of the API key in the cache key to separate caches by user
-    // but don't include the full key for security reasons
-    const apiKeyPrefix = apiKey.substring(0, 8);
-    return `${apiKeyPrefix}:${url}`;
+    // A hash separates the caches by key without keeping the key itself. The
+    // first 8 characters did not: two keys can start alike.
+    const keyHash = crypto.createHash('sha256').update(apiKey).digest('hex');
+    return `${keyHash}:${url}`;
   }
 
   /**

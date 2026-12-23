@@ -9,14 +9,16 @@ const apiKeyModel = require('../../db/models/api-key');
 const userModel = require('../../db/models/user');
 const { logger } = require('../../utils/logger');
 const { getConnection } = require('../../db/schema');
-const { writeCachedRow } = require('../../db/cached-data');
+const { writeCachedRow, expirationMs } = require('../../db/cached-data');
 
 /**
  * Polling Service for Torn API data
  */
 class PollingService {
   constructor() {
-    this.apiClient = new TornApiClient();
+    // The client keeps answers in memory for 60 s, longer than the 30 s between
+    // two polls of bars: every other poll stored the old answer again as new.
+    this.apiClient = new TornApiClient({ useCache: false });
     this.pollingIntervals = {};
     this.isRunning = false;
     
@@ -404,7 +406,7 @@ class PollingService {
       const db = getConnection();
       const dataType = `user_${selections.join('_')}`;
       const now = new Date();
-      const expiresAt = new Date(now.getTime() + this._getExpirationTime(dataType));
+      const expiresAt = new Date(now.getTime() + expirationMs(dataType));
       
       // Store data in cached_data table
       return new Promise((resolve, reject) => {
@@ -445,7 +447,7 @@ class PollingService {
       const db = getConnection();
       const dataType = `faction_${factionId}_${selections.join('_')}`;
       const now = new Date();
-      const expiresAt = new Date(now.getTime() + this._getExpirationTime(dataType));
+      const expiresAt = new Date(now.getTime() + expirationMs(dataType));
       
       // Store data in cached_data table
       // Note: we use a special user_id of 0 for global faction data
@@ -486,7 +488,7 @@ class PollingService {
       const db = getConnection();
       const dataType = `torn_${selections.join('_')}`;
       const now = new Date();
-      const expiresAt = new Date(now.getTime() + this._getExpirationTime(dataType));
+      const expiresAt = new Date(now.getTime() + expirationMs(dataType));
       
       // Store data in cached_data table
       // Note: we use a special user_id of 0 for global Torn data
@@ -513,39 +515,6 @@ class PollingService {
     } catch (error) {
       logger.error(`Error storing Torn data: ${error.message}`);
     }
-  }
-
-  /**
-   * Get expiration time for a data type
-   * @param {string} dataType - Type of data
-   * @returns {number} Expiration time in milliseconds
-   * @private
-   */
-  _getExpirationTime(dataType) {
-    // Default to 5 minutes
-    const defaultExpiration = 5 * 60 * 1000;
-    
-    if (dataType.startsWith('user_cooldowns') || dataType.startsWith('user_bars')) {
-      return 30 * 1000; // 30 seconds
-    }
-    
-    if (dataType.startsWith('user_travel') || dataType.startsWith('user_events')) {
-      return 60 * 1000; // 1 minute
-    }
-    
-    if (dataType.startsWith('user_')) {
-      return 5 * 60 * 1000; // 5 minutes
-    }
-    
-    if (dataType.startsWith('faction_')) {
-      return 10 * 60 * 1000; // 10 minutes
-    }
-    
-    if (dataType.startsWith('torn_')) {
-      return 60 * 60 * 1000; // 1 hour
-    }
-    
-    return defaultExpiration;
   }
 }
 

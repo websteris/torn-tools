@@ -281,7 +281,10 @@ are never blocked.
 #### Get Faction Data
 - **Method**: GET
 - **URL**: `/api/data/faction/:factionId`
+- **Query**: `selections` (default `basic`), `bypass=true` to skip the cache
 - **Response**: JSON object with faction data from Torn API
+- **Private data**: everything except `basic` (so `stats`) is fetched with your own
+  active API key and cached for you only; without a key the answer is `403 FORBIDDEN`
 - **Authentication**: JWT token required
 
 #### Get Item Market Data

@@ -10,6 +10,9 @@ const { authenticate } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
 const { schemas } = require('./schemas');
 
+// The schema accepts "bars, travel"; Torn does not know a selection " travel".
+const parseSelections = (value) => [...new Set(value.split(',').map((s) => s.trim()))];
+
 /**
  * Get user data
  * GET /api/data/user
@@ -19,7 +22,7 @@ router.get('/user', authenticate, validate({ query: schemas.dataQuery }), async 
     const userId = req.user.id;
     const tornId = req.user.torn_id;
     const selections = req.query.selections 
-      ? req.query.selections.split(',') 
+      ? parseSelections(req.query.selections) 
       : ['profile', 'bars', 'cooldowns'];
     
     const bypassCache = req.query.bypass === 'true';
@@ -44,7 +47,7 @@ router.get('/faction/:factionId', authenticate, validate({ params: schemas.facti
     const userId = req.user.id;
     const factionId = req.params.factionId;
     const selections = req.query.selections 
-      ? req.query.selections.split(',') 
+      ? parseSelections(req.query.selections) 
       : ['basic'];
     
     const bypassCache = req.query.bypass === 'true';
@@ -71,7 +74,7 @@ router.get('/torn', authenticate, validate({ query: schemas.dataQuery }), async 
   try {
     const userId = req.user.id;
     const selections = req.query.selections 
-      ? req.query.selections.split(',') 
+      ? parseSelections(req.query.selections) 
       : ['items', 'stats'];
     
     const bypassCache = req.query.bypass === 'true';

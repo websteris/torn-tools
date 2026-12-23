@@ -41,4 +41,27 @@ function writeCachedRow(db, params, callback) {
   );
 }
 
-module.exports = { FRESH, NEWEST_FIRST, writeCachedRow };
+const SECOND = 1000;
+const MINUTE = 60 * SECOND;
+
+/**
+ * How long a cache row stays fresh. A row that holds several selections lives
+ * as long as its shortest-lived one: "user_profile_bars_cooldowns" used to get
+ * the 5 minutes of a profile, so bars were shown up to 5 minutes late.
+ * @param {string} dataType - e.g. "user_profile_bars", "faction_9_basic"
+ * @returns {number} Milliseconds
+ */
+function expirationMs(dataType) {
+  const [section, ...parts] = dataType.split('_');
+  const has = (...names) => names.some((name) => parts.includes(name));
+
+  if (section === 'user') {
+    if (has('cooldowns', 'bars')) return 30 * SECOND;
+    if (has('travel', 'events')) return MINUTE;
+  }
+  if (section === 'faction') return 10 * MINUTE;
+  if (section === 'torn') return 60 * MINUTE;
+  return 5 * MINUTE;
+}
+
+module.exports = { FRESH, NEWEST_FIRST, writeCachedRow, expirationMs };

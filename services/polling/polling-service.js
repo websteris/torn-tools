@@ -296,62 +296,67 @@ class PollingService {
   }
 
   /**
-   * Get unique active factions
+   * Get the factions of all users with an active API key, each faction once.
+   *
+   * The users table does not say which faction a user is in; Torn's profile
+   * does, and _pollUserData stores it in cached_data. The newest stored profile
+   * counts even after it expired: it is the last faction we know of.
    * @returns {Promise<Array<Object>>} Array of unique factions with API keys
    * @private
    */
   async _getActiveFactions() {
-    try {
-      // This is a simplified version - in a real implementation,
-      // you would need to fetch unique factions from the database
-      return new Promise((resolve, reject) => {
-        const db = getConnection();
-        
-        // One row per faction (GROUP BY faction_id), carrying one member's api-key
-        // row id + user id to decrypt with. The old DISTINCT (faction, key_value)
-        // returned a separate row per member key — duplicate factions — and never
-        // selected the ids getKeyValue needs. Any active member key can poll the
-        // faction, so an arbitrary one per faction is fine.
-        db.all(`
-          SELECT u.faction_id, u.faction_name, u.id AS user_id, k.id AS key_id, k.key_value
-          FROM users u
-          JOIN api_keys k ON u.id = k.user_id
-          WHERE u.faction_id IS NOT NULL AND k.active = 1
-          GROUP BY u.faction_id
-          LIMIT 100
-        `, [], async (err, rows) => {
-          db.close();
+    const rows = await new Promise((resolve, reject) => {
+      const db = getConnection();
 
-          if (err) {
-            logger.error(`Error getting active factions: ${err.message}`);
-            reject(err);
-            return;
-          }
+      // json_extract gives 0 for a user without a faction, and NULL for cached
+      // selections that hold no profile.
+      db.all(`
+        SELECT p.faction_id, p.faction_name, k.user_id, k.id AS key_id
+        FROM api_keys k
+        JOIN (
+          SELECT user_id,
+                 json_extract(data, '$.faction.faction_id') AS faction_id,
+                 json_extract(data, '$.faction.faction_name') AS faction_name,
+                 ROW_NUMBER() OVER (
+                   PARTITION BY user_id ORDER BY datetime(created_at) DESC, id DESC
+                 ) AS age_rank
+          FROM cached_data
+          WHERE user_id > 0
+            AND data_type LIKE 'user!_%' ESCAPE '!'
+            AND CASE WHEN json_valid(data)
+                  THEN json_extract(data, '$.faction.faction_id') END IS NOT NULL
+        ) p ON p.user_id = k.user_id AND p.age_rank = 1
+        WHERE k.active = 1 AND p.faction_id > 0
+        ORDER BY k.id
+      `, [], (err, result) => {
+        db.close();
 
-          // Decrypt API keys. Pass the api_keys ROW id + its owner's user id (not
-          // the undefined row.id it used before, which always failed) (#55).
-          const activeFactions = [];
-          for (const row of rows) {
-            try {
-              const apiKey = await apiKeyModel.getKeyValue(row.key_id, row.user_id);
-              activeFactions.push({
-                faction_id: row.faction_id,
-                faction_name: row.faction_name,
-                apiKey
-              });
-            } catch (error) {
-              logger.error(`Error decrypting API key for faction ${row.faction_id}: ${error.message}`);
-              // Skip this faction
-            }
-          }
-          
-          resolve(activeFactions);
-        });
+        if (err) {
+          logger.error(`Error getting active factions: ${err.message}`);
+          reject(err);
+          return;
+        }
+        resolve(result);
       });
-    } catch (error) {
-      logger.error(`Error getting active factions: ${error.message}`);
-      return [];
+    });
+
+    // Any member's key can poll the faction: use the first one that decrypts.
+    // getKeyValue wants the api_keys ROW id and its owner's user id (#55).
+    const factions = new Map();
+    for (const row of rows) {
+      if (factions.has(row.faction_id)) continue;
+      try {
+        const apiKey = await apiKeyModel.getKeyValue(row.key_id, row.user_id);
+        factions.set(row.faction_id, {
+          faction_id: row.faction_id,
+          faction_name: row.faction_name,
+          apiKey
+        });
+      } catch (error) {
+        logger.error(`Error decrypting API key for faction ${row.faction_id}: ${error.message}`);
+      }
     }
+    return [...factions.values()];
   }
 
   /**

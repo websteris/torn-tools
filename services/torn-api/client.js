@@ -62,6 +62,7 @@ class TornApiClient {
    * @param {Object} options.selections - Selections to request
    * @param {boolean} options.bypassCache - Whether to bypass cache
    * @param {number} options.cacheTtl - Cache TTL for this request
+   * @param {number} [options.version] - 2 for Torn API v2, otherwise v1
    * @returns {Promise<Object>} API response data
    * @throws {Error} If API request fails
    */
@@ -73,7 +74,8 @@ class TornApiClient {
       id = '',
       selections = [],
       bypassCache = false,
-      cacheTtl
+      cacheTtl,
+      version = 1
     } = options;
 
     if (!apiKey) {
@@ -85,7 +87,9 @@ class TornApiClient {
     }
 
     // Build request URL
-    const url = this._buildUrl(section, id, selections);
+    const url = version === 2
+      ? this._buildV2Url(section, id, selections)
+      : this._buildUrl(section, id, selections);
     const cacheKey = this._getCacheKey(url, apiKey);
 
     // Check cache first unless bypass is requested
@@ -197,6 +201,25 @@ class TornApiClient {
     }
 
     return url;
+  }
+
+  /**
+   * Build a v2 URL. The path that takes several selections at once,
+   * /v2/<section>, wants the id as a query parameter. Same encoding rules as
+   * _buildUrl: no caller value can change the host, path or other parameters.
+   * @private
+   * @param {string} section - API section
+   * @param {string|number} id - ID for the request, empty for the key's owner
+   * @param {Array<string>} selections - Selections to include
+   * @returns {string} Formatted URL
+   */
+  _buildV2Url(section, id, selections = []) {
+    const encode = (value) => encodeURIComponent(String(value));
+    const query = [`selections=${selections.map(encode).join(',')}`];
+    if (id !== '') {
+      query.push(`id=${encode(id)}`);
+    }
+    return `/v2/${encode(section)}?${query.join('&')}`;
   }
 
   /**
@@ -324,6 +347,26 @@ class TornApiClient {
       id: factionId,
       apiKey,
       selections,
+      ...options
+    });
+  }
+
+  /**
+   * Helper to make faction-related requests to Torn API v2, whose selection
+   * names and answers differ from v1
+   * @param {string} apiKey - Torn API key
+   * @param {string|number} factionId - Faction ID
+   * @param {Array<string>} selections - v2 data selections
+   * @param {Object} options - Additional request options
+   * @returns {Promise<Object>} Faction data
+   */
+  async getFactionDataV2(apiKey, factionId, selections, options = {}) {
+    return this.request({
+      section: 'faction',
+      id: factionId,
+      apiKey,
+      selections,
+      version: 2,
       ...options
     });
   }

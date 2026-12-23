@@ -4,6 +4,7 @@
  */
 
 const TornApiClient = require('../torn-api/client');
+const { assertTornOk } = require('../torn-api/assert-ok');
 const apiKeyModel = require('../../db/models/api-key');
 const userModel = require('../../db/models/user');
 const { logger } = require('../../utils/logger');
@@ -162,7 +163,7 @@ class PollingService {
       for (const user of activeUsers) {
         try {
           const apiKey = user.apiKey;
-          const userData = await this.apiClient.getUserData(apiKey, selections);
+          const userData = assertTornOk(await this.apiClient.getUserData(apiKey, selections));
           
           // Store user data in the database
           await this._storeUserData(user.id, selections, userData);
@@ -199,7 +200,7 @@ class PollingService {
           const factionId = faction.faction_id;
           const apiKey = faction.apiKey;
           
-          const factionData = await this.apiClient.getFactionData(apiKey, factionId, selections);
+          const factionData = assertTornOk(await this.apiClient.getFactionData(apiKey, factionId, selections));
           
           // Store faction data in the database
           await this._storeFactionData(factionId, selections, factionData);
@@ -230,7 +231,7 @@ class PollingService {
         return;
       }
       
-      const tornData = await this.apiClient.getTornData(apiKey, selections);
+      const tornData = assertTornOk(await this.apiClient.getTornData(apiKey, selections));
       
       // Store Torn data in the database
       await this._storeTornData(selections, tornData);

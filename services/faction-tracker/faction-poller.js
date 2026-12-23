@@ -4,6 +4,7 @@
  */
 
 const TornApiClient = require('../torn-api/client');
+const { assertTornOk } = require('../torn-api/assert-ok');
 const dataProcessor = require('./data-processor');
 const warTracker = require('./war-tracker');
 const { logger } = require('../../utils/logger');
@@ -25,7 +26,7 @@ async function pollFactionData(factionId, apiKey, selections = null) {
     const dataSelections = selections || ['basic', 'members', 'territory_wars', 'raid_wars', 'ranked_wars'];
     
     // Fetch data from Torn API
-    const factionData = await apiClient.getFactionData(apiKey, factionId, dataSelections);
+    const factionData = assertTornOk(await apiClient.getFactionData(apiKey, factionId, dataSelections));
     
     if (!factionData) {
       throw new Error(`No data returned for faction ${factionId}`);
@@ -63,8 +64,11 @@ async function pollMemberData(factionId, memberId, apiKey) {
   try {
     logger.debug(`Polling member data for member ${memberId} in faction ${factionId}`);
     
-    // Fetch member data via user endpoint
-    const userData = await apiClient.getUserData(apiKey, ['profile', 'personalstats', 'crimes']);
+    // Without the id Torn answers for the key's owner, whose data was then
+    // stored under this member. (crimes is only readable for the key's owner.)
+    const userData = assertTornOk(
+      await apiClient.getUserData(apiKey, ['profile', 'personalstats'], { id: memberId })
+    );
     
     if (!userData) {
       throw new Error(`No data returned for member ${memberId}`);
@@ -110,7 +114,7 @@ async function pollWarData(factionId, warId, warType, apiKey) {
     }
     
     // Fetch faction data with specific war focus
-    const factionData = await apiClient.getFactionData(apiKey, factionId, [selection]);
+    const factionData = assertTornOk(await apiClient.getFactionData(apiKey, factionId, [selection]));
     
     if (!factionData || !factionData[selection]) {
       throw new Error(`No ${warType} war data returned for faction ${factionId}`);

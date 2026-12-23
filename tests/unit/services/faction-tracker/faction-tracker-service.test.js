@@ -389,8 +389,8 @@ describe('Module: FactionTrackerService', () => {
       factionPoller.pollFactionData.mockResolvedValue(factionData);
       
       // Mock internal methods
-      const originalSaveTrackedFaction = factionTrackerService._saveTrackedFaction;
-      factionTrackerService._saveTrackedFaction = jest.fn().mockResolvedValue();
+      const originalSaveLastPoll = factionTrackerService._saveLastPoll;
+      factionTrackerService._saveLastPoll = jest.fn().mockResolvedValue();
       
       // Act
       const result = await factionTrackerService._pollFaction(factionId);
@@ -399,11 +399,11 @@ describe('Module: FactionTrackerService', () => {
       expect(result).toBe(factionData);
       expect(apiKeyManager.getApiKeyForUsers).toHaveBeenCalledWith([userId]);
       expect(factionPoller.pollFactionData).toHaveBeenCalledWith(factionId, apiKey);
-      expect(factionTrackerService._saveTrackedFaction).toHaveBeenCalled();
+      expect(factionTrackerService._saveLastPoll).toHaveBeenCalled();
       expect(factionTrackerService.trackedFactions.get(factionId).lastPoll).not.toBe(0);
       
       // Restore original method
-      factionTrackerService._saveTrackedFaction = originalSaveTrackedFaction;
+      factionTrackerService._saveLastPoll = originalSaveLastPoll;
     });
     
     test('should handle missing API key', async () => {

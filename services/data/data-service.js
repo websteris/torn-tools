@@ -4,6 +4,7 @@
  */
 
 const TornApiClient = require('../torn-api/client');
+const { assertTornOk } = require('../torn-api/assert-ok');
 const apiKeyModel = require('../../db/models/api-key');
 const { logger } = require('../../utils/logger');
 const { getConnection } = require('../../db/schema');
@@ -54,7 +55,7 @@ class DataService {
       
       // Fetch from API
       logger.debug(`Fetching user data from API for ${userId}: ${selections.join(',')}`);
-      const userData = await this.apiClient.getUserData(apiKey, selections);
+      const userData = assertTornOk(await this.apiClient.getUserData(apiKey, selections));
       
       // Cache the data
       await this._cacheUserData(userId, selections, userData);
@@ -102,7 +103,7 @@ class DataService {
       
       // Fetch from API
       logger.debug(`Fetching faction data from API for ${factionId}: ${selections.join(',')}`);
-      const factionData = await this.apiClient.getFactionData(apiKey, factionId, selections);
+      const factionData = assertTornOk(await this.apiClient.getFactionData(apiKey, factionId, selections));
       
       // Cache the data
       await this._cacheFactionData(factionId, selections, factionData);
@@ -149,7 +150,7 @@ class DataService {
       
       // Fetch from API
       logger.debug(`Fetching Torn data from API: ${selections.join(',')}`);
-      const tornData = await this.apiClient.getTornData(apiKey, selections);
+      const tornData = assertTornOk(await this.apiClient.getTornData(apiKey, selections));
       
       // Cache the data
       await this._cacheTornData(selections, tornData);

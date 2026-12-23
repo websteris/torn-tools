@@ -6,6 +6,7 @@
 // Dependencies
 const axios = require('axios');
 const NodeCache = require('node-cache');
+const keyGuard = require('./key-guard');
 const { promisify } = require('util');
 const { logger } = require('../../utils/logger');
 const config = require('../../config/api-config');
@@ -57,6 +58,8 @@ class TornApiClient {
    * @param {Object} options - Request options
    * @param {string} options.endpoint - API endpoint
    * @param {string} options.apiKey - Torn API key
+   * @param {boolean} [options.recheckKey] - Ask Torn even if this key was paused
+   *   for something its owner can fix (see key-guard.js)
    * @param {string} options.section - API section (user, faction, etc.)
    * @param {string|number} options.id - ID for the request
    * @param {Object} options.selections - Selections to request
@@ -100,6 +103,14 @@ class TornApiClient {
     // Check rate limits before making request
     await this._checkRateLimit();
 
+    // After the wait, because the key can fail in the meantime. Same body as
+    // Torn's own answer, so callers handle it like any other Torn error.
+    const pausedAnswer = keyGuard.pausedAnswer(apiKey, url, options);
+    if (pausedAnswer) {
+      logger.debug(`Not sent, paused after Torn error ${pausedAnswer.error.code}: ${url}`);
+      return pausedAnswer;
+    }
+
     try {
       logger.debug(`Making request to ${url}`);
       
@@ -114,6 +125,8 @@ class TornApiClient {
         }
       });
 
+      keyGuard.noteAnswer(apiKey, url, response.data && response.data.error);
+
       // Cache successful responses
       if (response.data && !response.data.error) {
         this.cache.set(
@@ -125,6 +138,11 @@ class TornApiClient {
 
       return response.data;
     } catch (error) {
+      // A Torn error sent with an HTTP error status; _handleApiError kept its code
+      if (typeof error.code === 'number') {
+        keyGuard.noteAnswer(apiKey, url, { code: error.code, error: error.message });
+      }
+
       // All errors should be handled by the interceptor, but just in case
       if (!error.isHandled) {
         logger.error(`Unhandled API error: ${error.message}`);

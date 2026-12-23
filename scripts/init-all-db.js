@@ -4,7 +4,6 @@
  */
 
 const { initializeSchema } = require('../db/schema');
-const { initFactionDb } = require('./init-faction-db');
 const { logger } = require('../utils/logger');
 
 /**
@@ -14,11 +13,7 @@ async function initAllDb() {
   try {
     logger.info('Initializing all database tables...');
     
-    // Initialize main schema
     await initializeSchema();
-    
-    // Initialize faction tracking tables
-    await initFactionDb();
     
     logger.info('All database tables initialized successfully');
   } catch (error) {

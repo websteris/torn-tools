@@ -23,6 +23,9 @@ const { logger } = require('../../../../utils/logger');
 
 describe('Module: DataProcessor', () => {
   let mockDb;
+  const insertedMembers = () => mockDb.run.mock.calls
+    .filter(([sql]) => sql.includes('INTO faction_members'))
+    .map(([, params]) => params[0]);
   
   beforeEach(() => {
     jest.clearAllMocks();
@@ -139,8 +142,8 @@ describe('Module: DataProcessor', () => {
       await dataProcessor.processMemberData(factionId, membersData);
       
       // Assert
-      expect(mockDb.run).toHaveBeenCalledTimes(2); // One call per member
-      expect(mockDb.close).toHaveBeenCalledTimes(2);
+      expect(insertedMembers()).toEqual(['12345', '67890']);
+      expect(mockDb.close).toHaveBeenCalledTimes(1);
     });
     
     test('should handle empty members data gracefully', async () => {
@@ -171,7 +174,7 @@ describe('Module: DataProcessor', () => {
       await dataProcessor.processMemberData(factionId, membersData);
       
       // Assert
-      expect(mockDb.run).toHaveBeenCalledTimes(1); // Only one valid member processed
+      expect(insertedMembers()).toEqual(['12345']); // Only one valid member processed
       expect(mockDb.close).toHaveBeenCalledTimes(1);
     });
   });

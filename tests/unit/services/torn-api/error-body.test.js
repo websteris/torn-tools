@@ -10,6 +10,7 @@ jest.mock('../../../../utils/logger', () => ({
 jest.mock('../../../../services/faction-tracker/data-processor', () => ({
   processFactionData: jest.fn(),
   processMemberData: jest.fn(),
+  processSingleMember: jest.fn(),
 }));
 
 const TornApiClient = require('../../../../services/torn-api/client');
@@ -74,5 +75,5 @@ test('pollMemberData asks for the member, not for the owner of the key', async (
   request.mockResolvedValue({ name: 'Member' });
   await factionPoller.pollMemberData(1000, 12345, 'key');
   expect(request).toHaveBeenCalledWith(expect.objectContaining({ section: 'user', id: 12345 }));
-  expect(dataProcessor.processMemberData).toHaveBeenCalledWith(1000, { 12345: { name: 'Member' } });
+  expect(dataProcessor.processSingleMember).toHaveBeenCalledWith(1000, 12345, { name: 'Member' });
 });

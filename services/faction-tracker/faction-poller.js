@@ -80,7 +80,7 @@ async function pollMemberData(factionId, memberId, apiKey) {
     }
     
     // Process and store the member data
-    await dataProcessor.processMemberData(factionId, { [memberId]: userData });
+    await dataProcessor.processSingleMember(factionId, memberId, userData);
     
     logger.debug(`Successfully polled and processed data for member ${memberId}`);
     return userData;

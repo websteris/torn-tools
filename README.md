@@ -59,6 +59,11 @@ These services run in the background when the server is started and do not requi
    npm run migrate
    ```
 
+   API keys, cached Torn data and the faction tracker live in a separate SQLite
+   file (`data/torn-dashboard.db`, or `DB_PATH`). The server creates its tables
+   at startup; `node scripts/init-all-db.js` does the same by hand. The tracker
+   keeps one hour of member lists per faction.
+
 5. Seed the database (if necessary):
    ```bash
    npm run seed

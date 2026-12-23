@@ -11,6 +11,7 @@ const cookieParser = require('cookie-parser');
 const { logger } = require('./utils/logger');
 
 // Uncomment services
+const { initializeSchema } = require('./db/schema');
 const pollingService = require('./services/polling/polling-service');
 const factionTrackerService = require('./services/faction-tracker/faction-tracker-service');
 const { requireParsedBody, bodyParseErrorHandler } = require('./middleware/require-parsed-body');
@@ -79,12 +80,14 @@ app.use(errorHandler);
 
 // Start the server
 if (process.env.NODE_ENV !== 'test') {
-  app.listen(PORT, () => {
+  app.listen(PORT, async () => {
     logger.info(`Server running on port ${PORT}`);
     logger.info(`Environment: ${process.env.NODE_ENV || 'development'}`);
     
     // Uncomment services
     try {
+      // Creates the SQLite tables that are missing, keeps what is there
+      await initializeSchema();
       console.log('Starting polling service...');
       pollingService.start();
       console.log('Starting faction tracker service...');

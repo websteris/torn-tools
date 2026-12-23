@@ -6,6 +6,10 @@
 const { logger } = require('../../utils/logger');
 const { getConnection } = require('../../db/schema');
 
+// Every poll stores the whole roster again (100 members every 20 seconds is
+// 432,000 rows a day), so rosters older than this are removed.
+const MEMBER_HISTORY_MS = 60 * 60 * 1000;
+
 /**
  * Process and store faction data
  * @param {number} factionId - Faction ID
@@ -54,58 +58,55 @@ async function processFactionData(factionId, factionData) {
 }
 
 /**
- * Process and store member data
+ * Process and store the full member list of a faction
  * @param {number} factionId - Faction ID
  * @param {Object} membersData - Members data from API
  * @returns {Promise<void>}
  */
 async function processMemberData(factionId, membersData) {
   try {
-    logger.debug(`Processing ${Object.keys(membersData).length} members for faction ${factionId}`);
+    const members = Object.entries(membersData || {}).filter(([, memberData]) => memberData);
+    logger.debug(`Processing ${members.length} members for faction ${factionId}`);
     
-    if (!membersData || Object.keys(membersData).length === 0) {
+    if (members.length === 0) {
       logger.warn(`No member data for faction ${factionId}`);
       return;
     }
     
-    const now = new Date().toISOString();
-    
-    // Process each member
-    for (const [memberId, memberData] of Object.entries(membersData)) {
-      try {
-        if (!memberData) continue;
-        
-        // Extract member data
-        const memberRecord = {
-          id: memberId,
-          faction_id: factionId,
-          name: memberData.name,
-          level: memberData.level,
-          days_in_faction: memberData.days_in_faction,
-          position: memberData.position,
-          last_action_status: memberData.last_action?.status,
-          last_action_timestamp: memberData.last_action?.timestamp,
-          last_action_relative: memberData.last_action?.relative,
-          status_state: memberData.status?.state,
-          status_description: memberData.status?.description,
-          status_details: memberData.status?.details,
-          status_color: memberData.status?.color,
-          status_until: memberData.status?.until,
-          timestamp: now
-        };
-        
-        // Store in database
-        await storeMemberData(factionId, memberId, memberRecord);
-      } catch (error) {
-        logger.error(`Error processing member ${memberId}: ${error.message}`);
-        // Continue with next member
-      }
-    }
+    const now = Date.now();
+    await storeRoster(factionId, members, new Date(now).toISOString(),
+      new Date(now - MEMBER_HISTORY_MS).toISOString());
     
     logger.debug(`Successfully processed members for faction ${factionId}`);
   } catch (error) {
     logger.error(`Error processing member data for faction ${factionId}: ${error.message}`);
     throw error;
+  }
+}
+
+/**
+ * Process and store one member. The row goes into the newest stored roster:
+ * with a time of its own it would look like a roster of one member.
+ * @param {number} factionId - Faction ID
+ * @param {number} memberId - Member ID
+ * @param {Object} memberData - Member data from API
+ * @returns {Promise<void>}
+ */
+async function processSingleMember(factionId, memberId, memberData) {
+  const db = getConnection();
+  try {
+    const newest = await new Promise((resolve, reject) => {
+      db.get(`
+        SELECT MAX(timestamp) AS timestamp FROM faction_members WHERE faction_id = ?
+      `, [factionId], (err, row) => (err ? reject(err) : resolve(row && row.timestamp)));
+    });
+    await run(db, INSERT_MEMBER,
+      memberRow(factionId, memberId, memberData, newest || new Date().toISOString()));
+  } catch (error) {
+    logger.error(`Error processing member ${memberId}: ${error.message}`);
+    throw error;
+  } finally {
+    db.close();
   }
 }
 
@@ -185,55 +186,67 @@ async function storeFactionData(factionId, factionData) {
   }
 }
 
+const INSERT_MEMBER = `
+  INSERT OR REPLACE INTO faction_members 
+  (member_id, faction_id, name, level, days_in_faction, position, 
+   last_action_status, last_action_timestamp, last_action_relative,
+   status_state, status_description, status_details, status_color, status_until,
+   timestamp)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`;
+
+function memberRow(factionId, memberId, memberData, timestamp) {
+  return [
+    memberId,
+    factionId,
+    memberData.name,
+    memberData.level,
+    memberData.days_in_faction,
+    memberData.position,
+    memberData.last_action?.status,
+    memberData.last_action?.timestamp,
+    memberData.last_action?.relative,
+    memberData.status?.state,
+    memberData.status?.description,
+    memberData.status?.details,
+    memberData.status?.color,
+    memberData.status?.until,
+    timestamp
+  ];
+}
+
+function run(db, sql, params = []) {
+  return new Promise((resolve, reject) => {
+    db.run(sql, params, (err) => (err ? reject(err) : resolve()));
+  });
+}
+
 /**
- * Store member data in database
+ * Store a roster and remove the faction's old ones, all or nothing, so a reader
+ * never sees a half-written roster
  * @param {number} factionId - Faction ID
- * @param {number} memberId - Member ID
- * @param {Object} memberData - Processed member data
+ * @param {Array<[string, Object]>} members - Member IDs with their API data
+ * @param {string} timestamp - Time of this roster
+ * @param {string} keepFrom - Rosters before this time are removed
  * @returns {Promise<void>}
  */
-async function storeMemberData(factionId, memberId, memberData) {
+async function storeRoster(factionId, members, timestamp, keepFrom) {
+  const db = getConnection();
   try {
-    const db = getConnection();
-    
-    return new Promise((resolve, reject) => {
-      db.run(`
-        INSERT OR REPLACE INTO faction_members 
-        (member_id, faction_id, name, level, days_in_faction, position, 
-         last_action_status, last_action_timestamp, last_action_relative,
-         status_state, status_description, status_details, status_color, status_until,
-         timestamp)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `, [
-        memberData.id,
-        memberData.faction_id,
-        memberData.name,
-        memberData.level,
-        memberData.days_in_faction,
-        memberData.position,
-        memberData.last_action_status,
-        memberData.last_action_timestamp,
-        memberData.last_action_relative,
-        memberData.status_state,
-        memberData.status_description,
-        memberData.status_details,
-        memberData.status_color,
-        memberData.status_until,
-        memberData.timestamp
-      ], function(err) {
-        db.close();
-        
-        if (err) {
-          logger.error(`Error storing member data: ${err.message}`);
-          reject(err);
-          return;
-        }
-        
-        resolve();
-      });
-    });
-  } catch (error) {
-    logger.error(`Error in storeMemberData: ${error.message}`);
+    await run(db, 'BEGIN IMMEDIATE');
+    try {
+      for (const [memberId, memberData] of members) {
+        await run(db, INSERT_MEMBER, memberRow(factionId, memberId, memberData, timestamp));
+      }
+      await run(db, 'DELETE FROM faction_members WHERE faction_id = ? AND timestamp < ?',
+        [factionId, keepFrom]);
+      await run(db, 'COMMIT');
+    } catch (error) {
+      await run(db, 'ROLLBACK').catch(() => {});
+      throw error;
+    }
+  } finally {
+    db.close();
   }
 }
 
@@ -311,7 +324,7 @@ async function getLatestFactionData(factionId) {
 }
 
 /**
- * Get the latest members data for a faction
+ * Get the members of a faction as of the last poll
  * @param {number} factionId - Faction ID
  * @returns {Promise<Array<Object>>} Latest member data
  */
@@ -322,8 +335,9 @@ async function getLatestMembersData(factionId) {
     return new Promise((resolve, reject) => {
       db.all(`
         SELECT * FROM faction_members 
-        WHERE faction_id = ?
-        ORDER BY timestamp DESC
+        WHERE faction_id = ?1
+        AND timestamp = (SELECT MAX(timestamp) FROM faction_members WHERE faction_id = ?1)
+        ORDER BY member_id
       `, [factionId], (err, rows) => {
         db.close();
         
@@ -345,6 +359,7 @@ async function getLatestMembersData(factionId) {
 module.exports = {
   processFactionData,
   processMemberData,
+  processSingleMember,
   processRankData,
   getLatestFactionData,
   getLatestMembersData

@@ -124,11 +124,14 @@ router.post('/:id/verify', authenticate, validate({ params: schemas.idParam }), 
     // Here you would use your Torn API client to verify the key
     // This is a placeholder for the actual verification logic
     const TornApiClient = require('../services/torn-api/client');
+    const { assertTornOk } = require('../services/torn-api/assert-ok');
     const apiClient = new TornApiClient();
     
     try {
       // Make a simple request to check if the key is valid
-      const result = await apiClient.getUserData(keyValue, ['basic']);
+      const result = assertTornOk(await apiClient.getUserData(
+        keyValue, ['basic'], { bypassCache: true, recheckKey: true }
+      ));
       
       // If we get here, the key is valid
       res.json({
@@ -139,7 +142,7 @@ router.post('/:id/verify', authenticate, validate({ params: schemas.idParam }), 
       });
     } catch (apiError) {
       // Check if this is an invalid key error
-      if (apiError.code === 2) {
+      if (apiError.code === 2 || apiError.tornCode === 2) {
         return res.json({
           success: true,
           valid: false,

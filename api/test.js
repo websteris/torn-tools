@@ -6,6 +6,7 @@
 const express = require('express');
 const router = express.Router();
 const TornApiClient = require('../services/torn-api/client');
+const { assertTornOk } = require('../services/torn-api/assert-ok');
 const { logger } = require('../utils/logger');
 const { validationError } = require('../middleware/errors');
 
@@ -24,7 +25,7 @@ router.get('/torn-api', async (req, res, next) => {
     }
 
     logger.info('Testing Torn API connectivity');
-    const userData = await apiClient.getUserData(apiKey, ['profile', 'personalstats']);
+    const userData = assertTornOk(await apiClient.getUserData(apiKey, ['profile', 'personalstats']));
     
     res.json({
       success: true,

@@ -53,6 +53,16 @@ function pausedAnswer(apiKey, url, { recheckKey = false } = {}) {
 }
 
 /**
+ * Is this key itself paused, whatever the request? For choosing between keys.
+ * @param {string} apiKey
+ * @returns {boolean}
+ */
+function isKeyPaused(apiKey) {
+  const pause = paused.get(idFor('key', apiKey));
+  return Boolean(pause) && pause.until > Date.now();
+}
+
+/**
  * Record Torn's answer to a request that was really sent.
  * @param {string} apiKey
  * @param {string} url - Request URL without the key
@@ -89,4 +99,4 @@ function reset() {
   paused.clear();
 }
 
-module.exports = { pausedAnswer, noteAnswer, reset };
+module.exports = { pausedAnswer, isKeyPaused, noteAnswer, reset };

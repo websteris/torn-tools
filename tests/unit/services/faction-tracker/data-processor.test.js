@@ -23,9 +23,10 @@ const { logger } = require('../../../../utils/logger');
 
 describe('Module: DataProcessor', () => {
   let mockDb;
+  // One statement holds several members, 15 values each, the member ID first
   const insertedMembers = () => mockDb.run.mock.calls
     .filter(([sql]) => sql.includes('INTO faction_members'))
-    .map(([, params]) => params[0]);
+    .flatMap(([, params]) => params.filter((_, i) => i % 15 === 0));
   
   beforeEach(() => {
     jest.clearAllMocks();

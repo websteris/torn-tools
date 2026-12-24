@@ -103,3 +103,16 @@ test('polling one member updates that member and keeps the others listed', async
   const members = await dataProcessor.getLatestMembersData(1);
   expect(members.map((m) => [m.name, m.level])).toEqual([['Ann', 10], ['Bo', 20]]);
 });
+
+test('factions polled at the same moment all get their member list stored', async () => {
+  const factions = Array.from({ length: 12 }, (_, i) => i + 1);
+  const full = Object.fromEntries(
+    Array.from({ length: 100 }, (_, i) => [i + 1, { name: `Member ${i + 1}`, level: 10 }])
+  );
+  await Promise.all(factions.map((id) => poll(0, id, full)));
+  // The second round also removes the first one's lists
+  const results = await Promise.allSettled(factions.map((id) => poll(61, id, full)));
+
+  expect(results.filter((r) => r.status === 'rejected').map((r) => r.reason.message)).toEqual([]);
+  expect(await Promise.all(factions.map(count))).toEqual(factions.map(() => 100));
+}, 30000);

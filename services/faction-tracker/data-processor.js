@@ -100,7 +100,7 @@ async function processSingleMember(factionId, memberId, memberData) {
         SELECT MAX(timestamp) AS timestamp FROM faction_members WHERE faction_id = ?
       `, [factionId], (err, row) => (err ? reject(err) : resolve(row && row.timestamp)));
     });
-    await run(db, INSERT_MEMBER,
+    await run(db, insertMembers(1),
       memberRow(factionId, memberId, memberData, newest || new Date().toISOString()));
   } catch (error) {
     logger.error(`Error processing member ${memberId}: ${error.message}`);
@@ -186,13 +186,14 @@ async function storeFactionData(factionId, factionData) {
   }
 }
 
-const INSERT_MEMBER = `
+// One statement for any number of members (SQLite allows 32,766 values, 15 per member)
+const insertMembers = (count) => `
   INSERT OR REPLACE INTO faction_members 
   (member_id, faction_id, name, level, days_in_faction, position, 
    last_action_status, last_action_timestamp, last_action_relative,
    status_state, status_description, status_details, status_color, status_until,
    timestamp)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  VALUES ${Array(count).fill('(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}
 `;
 
 function memberRow(factionId, memberId, memberData, timestamp) {
@@ -222,8 +223,12 @@ function run(db, sql, params = []) {
 }
 
 /**
- * Store a roster and remove the faction's old ones, all or nothing, so a reader
- * never sees a half-written roster
+ * Store a roster, all or nothing, so a reader never sees a half-written one, and
+ * then remove the faction's old ones.
+ *
+ * These are two single statements on purpose, not a transaction: a write lock
+ * held between statements makes the other factions' polls wait for it on all of
+ * Node's worker threads, so the holder cannot go on and polls fail as locked.
  * @param {number} factionId - Faction ID
  * @param {Array<[string, Object]>} members - Member IDs with their API data
  * @param {string} timestamp - Time of this roster
@@ -233,18 +238,10 @@ function run(db, sql, params = []) {
 async function storeRoster(factionId, members, timestamp, keepFrom) {
   const db = getConnection();
   try {
-    await run(db, 'BEGIN IMMEDIATE');
-    try {
-      for (const [memberId, memberData] of members) {
-        await run(db, INSERT_MEMBER, memberRow(factionId, memberId, memberData, timestamp));
-      }
-      await run(db, 'DELETE FROM faction_members WHERE faction_id = ? AND timestamp < ?',
-        [factionId, keepFrom]);
-      await run(db, 'COMMIT');
-    } catch (error) {
-      await run(db, 'ROLLBACK').catch(() => {});
-      throw error;
-    }
+    await run(db, insertMembers(members.length), members.flatMap(
+      ([memberId, memberData]) => memberRow(factionId, memberId, memberData, timestamp)));
+    await run(db, 'DELETE FROM faction_members WHERE faction_id = ? AND timestamp < ?',
+      [factionId, keepFrom]);
   } finally {
     db.close();
   }

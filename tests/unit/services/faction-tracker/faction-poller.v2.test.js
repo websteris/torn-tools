@@ -18,7 +18,7 @@ jest.mock('../../../../utils/logger', () => ({
   logger: { info: jest.fn(), debug: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
 jest.mock('../../../../config/api-config', () => ({
-  tornApi: { baseUrl: 'http://127.0.0.1:1', cacheTtl: 60, rateLimit: 1000, timeout: 2000 },
+  tornApi: { baseUrl: 'http://127.0.0.1:1', cacheTtl: 60, rateLimit: 1000, timeout: 15000 },
 }));
 
 const sqlite3 = require('sqlite3');

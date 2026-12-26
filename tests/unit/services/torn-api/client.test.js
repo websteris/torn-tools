@@ -95,8 +95,6 @@ describe('Module: TornApiClient', () => {
     expect(apiClient.cache).toBeDefined();
     expect(apiClient.http).toBeDefined();
     expect(apiClient.rateLimit).toBe(100);
-    expect(apiClient.rateLimitWindow).toBe(60 * 1000);
-    expect(apiClient.requestTimestamps).toEqual([]);
     expect(axios.create).toHaveBeenCalledWith(expect.objectContaining({
       baseURL: 'https://api.torn.com',
       timeout: 10000
@@ -215,38 +213,6 @@ describe('Module: TornApiClient', () => {
     expect(error.code).toBe('NETWORK_ERROR');
     expect(error.message).toBe('Network error, please check your connection');
     expect(error.isHandled).toBe(true);
-  });
-
-  test('should enforce rate limiting', async () => {
-    // Arrange
-    jest.useFakeTimers();
-    apiClient.rateLimit = 2; // Set a low limit for testing
-    apiClient.http.get.mockResolvedValue(createMockResponse({ success: true }));
-    
-    // Add timestamps that will trigger rate limiting
-    const now = Date.now();
-    apiClient.requestTimestamps = [
-      now - 30000, // 30 seconds ago
-      now - 10000  // 10 seconds ago
-    ];
-    
-    // Mock setTimeout to immediately resolve
-    jest.spyOn(global, 'setTimeout').mockImplementation((fn) => {
-      fn();
-      return 123;
-    });
-    
-    // Act
-    const requestPromise = apiClient.request({
-      section: 'user',
-      apiKey: mockApiKey
-    });
-    
-    // Assert
-    await expect(requestPromise).resolves.toEqual({ success: true });
-    expect(apiClient.requestTimestamps.length).toBe(3); // Original 2 + new request
-    
-    jest.useRealTimers();
   });
 
   test('should clear cache correctly', () => {

@@ -19,6 +19,7 @@ module.exports = {
   coverageReporters: ['text', 'lcov'],
   // Set a longer timeout for integration tests that make API calls
   testTimeout: 30000,
+  setupFiles: ['<rootDir>/tests/setup/loopback-servers.js'],
   // Setup files if needed
   // setupFilesAfterEnv: ['./tests/setup.js'],
 };

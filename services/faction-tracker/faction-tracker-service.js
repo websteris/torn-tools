@@ -112,6 +112,21 @@ class FactionTrackerService {
           this.revision++;
         }
         
+        // If another polling interval is asked for, use it from now on
+        if (pollingInterval && pollingInterval !== trackedFaction.pollingInterval) {
+          trackedFaction.pollingInterval = pollingInterval;
+          
+          // Save to database
+          this.revision++;
+          await this._saveTrackedFaction(factionId, trackedFaction);
+          this.revision++;
+          
+          // Restart the timer, unless tracking was stopped in the meantime
+          if (this.trackedFactions.get(factionId) === trackedFaction) {
+            this._startPollingFaction(factionId);
+          }
+        }
+        
         // If target faction specified, add/update it
         if (targetFactionId && targetFactionId !== trackedFaction.targetFactionId) {
           trackedFaction.targetFactionId = targetFactionId;
@@ -501,7 +516,10 @@ class FactionTrackerService {
       await this._saveLastPoll(factionId, trackedFaction.lastPoll);
       
       // If we have a target faction, poll that too, unless tracking was stopped
-      if (trackedFaction.targetFactionId && this.trackedFactions.get(factionId) === trackedFaction) {
+      // or the target is tracked itself and so has its own timer
+      if (trackedFaction.targetFactionId
+          && this.trackedFactions.get(factionId) === trackedFaction
+          && !this.trackedFactions.has(trackedFaction.targetFactionId)) {
         // Use a different API key if possible to distribute load
         const otherApiKey = await apiKeyManager.getApiKeyForUsers(
           trackedFaction.users, 

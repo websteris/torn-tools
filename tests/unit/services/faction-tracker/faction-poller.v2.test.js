@@ -127,7 +127,7 @@ afterAll(async () => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-// Every poll gets its own key, so the client's cache never answers
+// Every poll gets its own key
 let keyNumber = 0;
 const newKey = () => `${String(++keyNumber).padStart(8, '0')}abcdefgh`;
 
@@ -239,4 +239,11 @@ test('v2 URLs: caller values cannot change the host, path or parameters', () => 
   expect(evil.pathname).toBe('/v2/faction');
   expect([...evil.searchParams.keys()]).toEqual(['selections', 'id']);
   expect(resolve('//evil.example', 1, []).origin).toBe(new URL(client.baseUrl).origin);
+});
+
+test('every poll asks Torn, also with the same key within a minute', async () => {
+  const key = newKey();
+  await poller.pollFactionData(1000, key);
+  await poller.pollFactionData(1000, key);
+  expect(requests).toHaveLength(2);
 });

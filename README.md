@@ -140,9 +140,13 @@ are never blocked.
 - `DATABASE_URL`: PostgreSQL connection string for production.
 - `JWT_SECRET`: Secret key for JWT token signing.
 - `TORN_API_KEY`: API key for accessing the Torn API.
-91|- `CORS_ORIGIN`: Allowed origins for CORS (can be a comma-separated list).
+- `CORS_ORIGIN`: Allowed origins for CORS (can be a comma-separated list).
 
 ## API Documentation
+
+Every answer is `{ "success": true, ... }` or the error envelope described above.
+"Session" means the `session_token` cookie that login sets (24 hours, httpOnly);
+the token is not part of any answer.
 
 ### Authentication Endpoints
 
@@ -152,131 +156,60 @@ are never blocked.
 - **Request Body**:
   ```json
   {
-    "email": "user@example.com",
+    "username": "neo",
     "password": "securepassword",
-    "tornId": "12345",
-    "tornApiKey": "your_torn_api_key"
+    "player_id": 12345,
+    "name": "Neo"
   }
   ```
-- **Response**: 
-  ```json
-  {
-    "user": {
-      "id": 1,
-      "email": "user@example.com",
-      "tornId": "12345"
-    },
-    "token": "jwt_token_here"
-  }
-  ```
+  `player_id` is your Torn player ID. `name` may be left out; the username is used then.
+- **Response**: `201` with `user`. Registering does not log you in.
+- **Errors**: `400` when the player already has an account or the username is taken
 - **Authentication**: None required
 
 #### Login
 - **Method**: POST
 - **URL**: `/api/auth/login`
-- **Request Body**:
-  ```json
-  {
-    "email": "user@example.com",
-    "password": "securepassword"
-  }
-  ```
-- **Response**: 
-  ```json
-  {
-    "user": {
-      "id": 1,
-      "email": "user@example.com",
-      "tornId": "12345"
-    },
-    "token": "jwt_token_here"
-  }
-  ```
+- **Request Body**: `{ "username": "neo", "password": "securepassword" }`
+- **Response**: `user`, and the session cookie
 - **Authentication**: None required
 
 #### Logout
 - **Method**: POST
 - **URL**: `/api/auth/logout`
-- **Request Body**: None
-- **Response**: 
-  ```json
-  {
-    "message": "Logged out successfully"
-  }
-  ```
-- **Authentication**: JWT token required
+- **Request Body**: `{}` (JSON, may be empty but not missing)
+- **Response**: `message`; the session cookie is cleared
+- **Authentication**: None required
 
 #### Get Profile
 - **Method**: GET
 - **URL**: `/api/auth/profile`
-- **Response**: 
-  ```json
-  {
-    "id": 1,
-    "email": "user@example.com",
-    "tornId": "12345",
-    "preferences": { /* user preferences */ }
-  }
-  ```
-- **Authentication**: JWT token required
+- **Response**: `user` with `player_id`, `username`, `name`, `preferences`
+- **Authentication**: Session required
 
 ### API Keys Management
 
-#### Add API Key
-- **Method**: POST
-- **URL**: `/api/keys`
-- **Request Body**:
-  ```json
-  {
-    "key": "your_torn_api_key",
-    "description": "My primary API key"
-  }
-  ```
-- **Response**: 
-  ```json
-  {
-    "id": 1,
-    "key": "****hidden****", 
-    "description": "My primary API key",
-    "createdAt": "2023-11-10T12:00:00Z"
-  }
-  ```
-- **Authentication**: JWT token required
+Keys are stored encrypted, and no answer contains a key's value. All of these
+need a session and only see your own keys; another user's key is `404`.
 
-#### List API Keys
-- **Method**: GET
-- **URL**: `/api/keys`
-- **Response**: 
-  ```json
-  [
-    {
-      "id": 1,
-      "key": "****hidden****", 
-      "description": "My primary API key",
-      "createdAt": "2023-11-10T12:00:00Z"
-    }
-  ]
-  ```
-- **Authentication**: JWT token required
-
-#### Delete API Key
-- **Method**: DELETE
-- **URL**: `/api/keys/:id`
-- **Response**: 
-  ```json
-  {
-    "message": "API key deleted successfully"
-  }
-  ```
-- **Authentication**: JWT token required
+| Method | URL | Body | Answer |
+|--------|-----|------|--------|
+| GET | `/api/keys` | | `keys`: all your keys, `active` is 0 for one that is switched off |
+| GET | `/api/keys/:id` | | `key` |
+| POST | `/api/keys` | `{ "key_name": "main", "key_value": "16 letters or digits" }`, optional `"active": false` | `201`, `key` |
+| PUT | `/api/keys/:id` | any of `key_name`, `key_value`, `active` | `key` |
+| DELETE | `/api/keys/:id` | | `message` |
+| POST | `/api/keys/:id/verify` | `{}` | `valid`: asks Torn whether the key works; `400` for a key that is switched off |
 
 ### Data Endpoints
 
-#### Get Player Data
+The answer is in `data`. Without an active Torn API key it is `403`.
+
+#### Get Your Own Data
 - **Method**: GET
-- **URL**: `/api/data/player/:tornId`
-- **Response**: JSON object with player data from Torn API
-- **Authentication**: JWT token required
+- **URL**: `/api/data/user`
+- **Query**: `selections` (default `profile,bars,cooldowns`), `bypass=true` to skip the cache
+- **Authentication**: Session required
 
 #### Get Faction Data
 - **Method**: GET
@@ -284,56 +217,27 @@ are never blocked.
 - **Response**: JSON object with faction data from Torn API
 - **Authentication**: JWT token required
 
-#### Get Item Market Data
+#### Get Torn Data
 - **Method**: GET
-- **URL**: `/api/data/market/:itemId`
-- **Response**: JSON object with market data for the specified item
-- **Authentication**: JWT token required
+- **URL**: `/api/data/torn`
+- **Query**: `selections` (default `items,stats`), `bypass=true` to skip the cache
+- **Authentication**: Session required
 
 ### Faction Tracker Endpoints
 
-#### Add Faction to Track
-- **Method**: POST
-- **URL**: `/api/factions/track`
-- **Request Body**:
-  ```json
-  {
-    "factionId": "12345"
-  }
-  ```
-- **Response**: 
-  ```json
-  {
-    "id": 1,
-    "factionId": "12345",
-    "name": "Faction Name",
-    "createdAt": "2023-11-10T12:00:00Z"
-  }
-  ```
-- **Authentication**: JWT token required
+All need a session.
 
-#### List Tracked Factions
-- **Method**: GET
-- **URL**: `/api/factions/tracked`
-- **Response**: Array of tracked faction objects
-- **Authentication**: JWT token required
-
-#### Get Faction War Data
-- **Method**: GET
-- **URL**: `/api/factions/wars/:factionId`
-- **Response**: Array of war data for the specified faction
-- **Authentication**: JWT token required
-
-#### Stop Tracking Faction
-- **Method**: DELETE
-- **URL**: `/api/factions/track/:factionId`
-- **Response**: 
-  ```json
-  {
-    "message": "Faction removed from tracking"
-  }
-  ```
-- **Authentication**: JWT token required
+| Method | URL | Body or query | Answer |
+|--------|-----|---------------|--------|
+| GET | `/api/faction-tracker/factions` | | `factions` that are tracked |
+| POST | `/api/faction-tracker/track` | `{ "factionId": 12345 }`, optional `targetFactionId`, `pollingInterval` (ms, at least 30000) | `message` |
+| POST | `/api/faction-tracker/stop` | `{ "factionId": 12345 }` | `message` |
+| GET | `/api/faction-tracker/faction/:factionId` | | `faction`, `404` before the first poll |
+| GET | `/api/faction-tracker/faction/:factionId/members` | | `members` |
+| GET | `/api/faction-tracker/faction/:factionId/opponents` | | `opponents` |
+| GET | `/api/faction-tracker/faction/:factionId/wars/active` | | `wars` |
+| GET | `/api/faction-tracker/faction/:factionId/wars/history` | `limit` (1 to 100, default 10) | `wars` |
+| GET | `/api/faction-tracker/war/:warId/:warType` | `warType`: `territory`, `raid` or `ranked` | `war` |
 
 ## Deployment
 

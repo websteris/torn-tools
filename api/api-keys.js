@@ -12,12 +12,13 @@ const { schemas } = require('./schemas');
 const { notFound, validationError } = require('../middleware/errors');
 
 /**
- * Get all API keys for the authenticated user
+ * Get all API keys for the authenticated user, also those switched off: without
+ * their id nobody could switch them on again or delete them
  * GET /api/keys
  */
 router.get('/', authenticate, async (req, res, next) => {
   try {
-    const keys = await apiKeyModel.findByUserId(req.userId);
+    const keys = await apiKeyModel.findByUserId(req.userId, true);
     res.json({ success: true, keys });
   } catch (error) {
     return next(error);
@@ -118,6 +119,14 @@ router.delete('/:id', authenticate, validate({ params: schemas.idParam }), async
  */
 router.post('/:id/verify', authenticate, validate({ params: schemas.idParam }), async (req, res, next) => {
   try {
+    const key = await apiKeyModel.findById(req.params.id, req.userId);
+    if (!key) {
+      return next(notFound('API key not found'));
+    }
+    if (!key.active) {
+      return next(validationError('This API key is switched off; switch it on to verify it'));
+    }
+
     // Get the API key value
     const keyValue = await apiKeyModel.getKeyValue(req.params.id, req.userId);
     

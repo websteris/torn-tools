@@ -26,12 +26,13 @@ function invalidCredentials() {
  * Register a new user
  * @param {Object} userData - User data
  * @param {number} userData.player_id - Torn player ID
- * @param {string} userData.name - User's name
+ * @param {string} [userData.name] - User's name, the username when left out
  * @param {string} userData.username - Username for login
  * @param {string} userData.password - Password (will be hashed)
  * @param {Object} [userData.preferences] - User preferences
  * @returns {Promise<Object>} Created user (without password)
- * @throws {Error} If user already exists
+ * @throws {Error} code USER_EXISTS: this player already has an account
+ * @throws {Error} code USERNAME_TAKEN: another player uses this username
  */
 async function registerUser(userData) {
   try {
@@ -45,6 +46,12 @@ async function registerUser(userData) {
       err.code = 'USER_EXISTS';
       throw err;
     }
+    if (await userAccountModel.getUserAccountByUsername(userData.username)) {
+      const err = new Error('Username already taken');
+      err.code = 'USERNAME_TAKEN';
+      throw err;
+    }
+    const name = userData.name || userData.username;
     
     // Hash the password
     const password_hash = await bcrypt.hash(userData.password, SALT_ROUNDS);
@@ -52,11 +59,11 @@ async function registerUser(userData) {
     // Create the user
     const user = await userAccountModel.createUserAccount({
       player_id: userData.player_id,
-      name: userData.name,
+      name,
       username: userData.username,
       password_hash,
       preferences: userData.preferences || {},
-      raw_data: { player_id: userData.player_id, name: userData.name }
+      raw_data: { player_id: userData.player_id, name }
     });
     
     // Remove sensitive data before returning

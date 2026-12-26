@@ -332,13 +332,15 @@ class PollingService {
       });
     });
 
-    // Any member's key can poll the faction: use the first one that decrypts.
+    // Any member's key can poll the faction: use the first one that decrypts and
+    // that Torn has not refused.
     // getKeyValue wants the api_keys ROW id and its owner's user id (#55).
     const factions = new Map();
     for (const row of rows) {
       if (factions.has(row.faction_id)) continue;
       try {
         const apiKey = await apiKeyModel.getKeyValue(row.key_id, row.user_id);
+        if (keyGuard.isKeyPaused(apiKey)) continue;
         factions.set(row.faction_id, {
           faction_id: row.faction_id,
           faction_name: row.faction_name,
@@ -352,49 +354,42 @@ class PollingService {
   }
 
   /**
-   * Get any valid API key
+   * Get one API key for data that is the same for everybody: the oldest active
+   * key that decrypts and that Torn has not refused.
    * @returns {Promise<string|null>} A valid API key or null
    * @private
    */
   async _getAnyValidApiKey() {
-    try {
-      // This is a simplified version - in a real implementation,
-      // you would need to fetch a valid API key from the database
-      return new Promise((resolve, reject) => {
-        const db = getConnection();
-        
-        db.get(`
-          SELECT k.id, k.user_id, k.key_value
-          FROM api_keys k
-          WHERE k.active = 1
-          LIMIT 1
-        `, [], async (err, row) => {
-          db.close();
-          
-          if (err) {
-            logger.error(`Error getting valid API key: ${err.message}`);
-            reject(err);
-            return;
-          }
-          
-          if (!row) {
-            resolve(null);
-            return;
-          }
-          
-          try {
-            const apiKey = await apiKeyModel.getKeyValue(row.id, row.user_id);
-            resolve(apiKey);
-          } catch (error) {
-            logger.error(`Error decrypting API key: ${error.message}`);
-            resolve(null);
-          }
-        });
+    const rows = await new Promise((resolve, reject) => {
+      const db = getConnection();
+
+      db.all(`
+        SELECT id AS key_id, user_id
+        FROM api_keys
+        WHERE active = 1
+        ORDER BY id
+      `, [], (err, result) => {
+        db.close();
+
+        if (err) {
+          logger.error(`Error getting valid API key: ${err.message}`);
+          reject(err);
+          return;
+        }
+        resolve(result);
       });
-    } catch (error) {
-      logger.error(`Error getting valid API key: ${error.message}`);
-      return null;
+    });
+
+    // getKeyValue wants the api_keys ROW id and its owner's user id (#55).
+    for (const row of rows) {
+      try {
+        const apiKey = await apiKeyModel.getKeyValue(row.key_id, row.user_id);
+        if (!keyGuard.isKeyPaused(apiKey)) return apiKey;
+      } catch (error) {
+        logger.error(`Error decrypting API key ${row.key_id}: ${error.message}`);
+      }
     }
+    return null;
   }
 
   /**

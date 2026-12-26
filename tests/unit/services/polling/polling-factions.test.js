@@ -22,6 +22,7 @@ jest.mock('../../../../utils/logger', () => ({
 const sqlite3 = require('sqlite3');
 const { initializeSchema } = require('../../../../db/schema');
 const apiKeyModel = require('../../../../db/models/api-key');
+const keyGuard = require('../../../../services/torn-api/key-guard');
 const polling = require('../../../../services/polling/polling-service');
 
 function query(sql, params = []) {
@@ -53,6 +54,7 @@ beforeAll(() => initializeSchema());
 beforeEach(async () => {
   for (const table of ['cached_data', 'api_keys']) await query(`DELETE FROM ${table}`);
   jest.clearAllMocks();
+  keyGuard.reset();
   apiKeyModel.getKeyValue.mockImplementation(async (keyId, userId) => `key-${keyId}-${userId}`);
 });
 
@@ -91,6 +93,18 @@ test("another member's key is used when the first cannot be decrypted", async ()
   expect(factions.map((f) => f.apiKey)).toEqual(['key-20-2']);
 });
 
+test("another member's key is used when Torn refused the first", async () => {
+  await addUser(1);
+  await addUser(2);
+  await cache(1, 'user_profile_personalstats', profile(500));
+  await cache(2, 'user_profile_personalstats', profile(500));
+  keyGuard.noteAnswer('key-10-1', '/user', { code: 2, error: 'Incorrect key' });
+  const factions = await polling._getActiveFactions();
+  expect(factions.map((f) => f.apiKey)).toEqual(['key-20-2']);
+  keyGuard.noteAnswer('key-20-2', '/user', { code: 2, error: 'Incorrect key' });
+  await expect(polling._getActiveFactions()).resolves.toEqual([]);
+});
+
 test('the newest profile wins, also when the user has left every faction', async () => {
   await addUser(1);
   await addUser(2);
@@ -110,4 +124,24 @@ test('inactive keys, broken rows and rows without a profile are skipped', async 
   await cache(3, 'user_bars', '{"energy":{"current":5}}');
   await cache(0, 'faction_700_basic', profile(700));
   await expect(polling._getActiveFactions()).resolves.toEqual([]);
+});
+
+test('Torn data is polled with the oldest key that is active, decrypts and was not refused', async () => {
+  await addUser(1, { active: 0 });
+  for (const id of [2, 3, 4]) await addUser(id);
+  await expect(polling._getAnyValidApiKey()).resolves.toBe('key-20-2');
+
+  keyGuard.noteAnswer('key-20-2', '/user', { code: 2, error: 'Incorrect key' });
+  await expect(polling._getAnyValidApiKey()).resolves.toBe('key-30-3');
+
+  apiKeyModel.getKeyValue.mockImplementation(async (keyId, userId) => {
+    if (keyId === 30) throw new Error('bad key');
+    return `key-${keyId}-${userId}`;
+  });
+  polling.apiClient.getTornData.mockResolvedValue({ items: {} });
+  await polling._pollTornData(['items']);
+  expect(polling.apiClient.getTornData.mock.calls).toEqual([['key-40-4', ['items']]]);
+
+  keyGuard.noteAnswer('key-40-4', '/torn', { code: 2, error: 'Incorrect key' });
+  await expect(polling._getAnyValidApiKey()).resolves.toBeNull();
 });

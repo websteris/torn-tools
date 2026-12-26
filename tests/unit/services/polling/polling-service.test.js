@@ -99,11 +99,12 @@ describe('DB-reader helpers', () => {
   });
 
   test('_getAnyValidApiKey returns the decrypted key for a row, null for none', async () => {
-    getConnection.mockReturnValue(fakeDb({ getRow: { id: 1, user_id: 1, key_value: 'x' } }));
+    getConnection.mockReturnValue(fakeDb({ allRows: [{ key_id: 1, user_id: 2 }] }));
     apiKeyModel.getKeyValue.mockResolvedValue('K');
     await expect(polling._getAnyValidApiKey()).resolves.toBe('K');
+    expect(apiKeyModel.getKeyValue).toHaveBeenCalledWith(1, 2);
 
-    getConnection.mockReturnValue(fakeDb({ getRow: null }));
+    getConnection.mockReturnValue(fakeDb({ allRows: [] }));
     await expect(polling._getAnyValidApiKey()).resolves.toBeNull();
   });
 

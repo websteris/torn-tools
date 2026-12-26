@@ -5,6 +5,7 @@
 
 const TornApiClient = require('../torn-api/client');
 const { assertTornOk } = require('../torn-api/assert-ok');
+const keyGuard = require('../torn-api/key-guard');
 const apiKeyModel = require('../../db/models/api-key');
 const { logger } = require('../../utils/logger');
 const { getConnection } = require('../../db/schema');
@@ -441,42 +442,53 @@ class DataService {
         return await apiKeyModel.getKeyValue(apiKeyId, userId);
       }
       
-      // Otherwise, get the first active API key for the user
-      return new Promise((resolve, reject) => {
-        const db = getConnection();
-        
-        db.get(`
-          SELECT id
-          FROM api_keys
-          WHERE user_id = ? AND active = 1
-          LIMIT 1
-        `, [userId], async (err, row) => {
-          db.close();
-          
-          if (err) {
-            logger.error(`Error getting user API key: ${err.message}`);
-            reject(err);
-            return;
-          }
-          
-          if (!row) {
-            resolve(null);
-            return;
-          }
-          
-          try {
-            const apiKey = await apiKeyModel.getKeyValue(row.id, userId);
-            resolve(apiKey);
-          } catch (error) {
-            logger.error(`Error decrypting user API key: ${error.message}`);
-            resolve(null);
-          }
-        });
-      });
+      // Without a user, _pickApiKey would look at everybody's keys
+      return userId ? this._pickApiKey(userId) : null;
     } catch (error) {
       logger.error(`Error in _getUserApiKey: ${error.message}`);
       return null;
     }
+  }
+
+  /**
+   * Pick the oldest active key that decrypts and that Torn has not refused.
+   * If Torn refused them all, the oldest one is returned anyway: the client then
+   * answers with Torn's reason, without asking Torn again.
+   * @param {number} [userId] - Only this user's keys; everybody's when left out
+   * @returns {Promise<string|null>} API key or null
+   * @private
+   */
+  async _pickApiKey(userId) {
+    const rows = await new Promise((resolve, reject) => {
+      const db = getConnection();
+
+      db.all(`
+        SELECT id, user_id
+        FROM api_keys
+        WHERE active = 1 ${userId ? 'AND user_id = ?' : ''}
+        ORDER BY id
+      `, userId ? [userId] : [], (err, result) => {
+        db.close();
+        if (err) {
+          logger.error(`Error getting API keys: ${err.message}`);
+          reject(err);
+          return;
+        }
+        resolve(result);
+      });
+    });
+
+    let refusedKey = null;
+    for (const row of rows) {
+      try {
+        const apiKey = await apiKeyModel.getKeyValue(row.id, row.user_id);
+        if (!keyGuard.isKeyPaused(apiKey)) return apiKey;
+        refusedKey = refusedKey || apiKey;
+      } catch (error) {
+        logger.error(`Error decrypting API key ${row.id}: ${error.message}`);
+      }
+    }
+    return refusedKey;
   }
 
   /**
@@ -497,37 +509,7 @@ class DataService {
       }
       
       // Otherwise, get any active API key
-      return new Promise((resolve, reject) => {
-        const db = getConnection();
-        
-        db.get(`
-          SELECT id, user_id
-          FROM api_keys
-          WHERE active = 1
-          LIMIT 1
-        `, [], async (err, row) => {
-          db.close();
-          
-          if (err) {
-            logger.error(`Error getting API key: ${err.message}`);
-            reject(err);
-            return;
-          }
-          
-          if (!row) {
-            resolve(null);
-            return;
-          }
-          
-          try {
-            const apiKey = await apiKeyModel.getKeyValue(row.id, row.user_id);
-            resolve(apiKey);
-          } catch (error) {
-            logger.error(`Error decrypting API key: ${error.message}`);
-            resolve(null);
-          }
-        });
-      });
+      return this._pickApiKey();
     } catch (error) {
       logger.error(`Error in _getApiKey: ${error.message}`);
       return null;

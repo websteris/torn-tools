@@ -77,11 +77,11 @@ describe('scheduling', () => {
 describe('DB-reader helpers', () => {
   test('_getActiveUsers decrypts with (api_keys.id, user_id) and keeps the user', async () => {
     getConnection.mockReturnValue(fakeDb({
-      allRows: [{ id: 1, username: 'u', torn_id: 5, key_id: 10 }],
+      allRows: [{ user_id: 1, key_id: 10 }],
     }));
     apiKeyModel.getKeyValue.mockResolvedValue('k');
     await expect(polling._getActiveUsers()).resolves.toEqual([
-      { id: 1, username: 'u', torn_id: 5, apiKey: 'k' },
+      { id: 1, apiKey: 'k' },
     ]);
     // The bug (#55): getKeyValue was called (user_id, user_id) — the KEY row id
     // must be the api_keys.id (key_id), with the user id second.

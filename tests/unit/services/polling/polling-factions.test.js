@@ -35,7 +35,7 @@ function query(sql, params = []) {
 }
 
 async function addUser(id, { active = 1 } = {}) {
-  await query('INSERT INTO users (id, username, password_hash) VALUES (?, ?, ?)', [id, `user${id}`, 'x']);
+  // No row in users: accounts live in Postgres, and the app never fills that table.
   await query('INSERT INTO api_keys (id, user_id, key_name, key_value, active) VALUES (?, ?, ?, ?, ?)',
     [id * 10, id, 'k', 'encrypted', active]);
 }
@@ -51,7 +51,7 @@ const profile = (id, name = `Faction ${id}`) =>
 beforeAll(() => initializeSchema());
 
 beforeEach(async () => {
-  for (const table of ['cached_data', 'api_keys', 'users']) await query(`DELETE FROM ${table}`);
+  for (const table of ['cached_data', 'api_keys']) await query(`DELETE FROM ${table}`);
   jest.clearAllMocks();
   apiKeyModel.getKeyValue.mockImplementation(async (keyId, userId) => `key-${keyId}-${userId}`);
 });

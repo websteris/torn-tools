@@ -6,7 +6,7 @@
 const TornApiClient = require('../torn-api/client');
 const { assertTornOk } = require('../torn-api/assert-ok');
 const apiKeyModel = require('../../db/models/api-key');
-const userModel = require('../../db/models/user');
+const keyGuard = require('../torn-api/key-guard');
 const { logger } = require('../../utils/logger');
 const { getConnection } = require('../../db/schema');
 const { writeCachedRow } = require('../../db/cached-data');
@@ -241,58 +241,50 @@ class PollingService {
   }
 
   /**
-   * Get active users with API keys
-   * @returns {Promise<Array<Object>>} Array of active users with API keys
+   * Get every user with an active API key, each user once.
+   *
+   * api_keys.user_id is the account's player ID. Accounts live in Postgres; the
+   * SQLite users table has no rows, so joining it found nobody to poll.
+   * A user is polled with their oldest key that works: always the same one,
+   * because keys can differ in what they may read. Users whose keys Torn has all
+   * refused are left out.
+   * @returns {Promise<Array<{id: number, apiKey: string}>>}
    * @private
    */
   async _getActiveUsers() {
-    try {
-      // This is a simplified version - in a real implementation, 
-      // you would need to fetch users and their API keys from the database
-      return new Promise((resolve, reject) => {
-        const db = getConnection();
-        
-        db.all(`
-          SELECT u.id, u.username, u.torn_id, k.id AS key_id, k.key_value
-          FROM users u
-          JOIN api_keys k ON u.id = k.user_id
-          WHERE k.active = 1
-          LIMIT 100
-        `, [], async (err, rows) => {
-          db.close();
+    const rows = await new Promise((resolve, reject) => {
+      const db = getConnection();
 
-          if (err) {
-            logger.error(`Error getting active users: ${err.message}`);
-            reject(err);
-            return;
-          }
+      db.all(`
+        SELECT id AS key_id, user_id
+        FROM api_keys
+        WHERE active = 1
+        ORDER BY id
+      `, [], (err, result) => {
+        db.close();
 
-          // Decrypt API keys. getKeyValue(keyId, userId) matches on the api_keys
-          // ROW id, so pass row.key_id (not the user id) — otherwise every decrypt
-          // fails "API key not found" and the user is silently skipped (#55).
-          const activeUsers = [];
-          for (const row of rows) {
-            try {
-              const apiKey = await apiKeyModel.getKeyValue(row.key_id, row.id);
-              activeUsers.push({
-                id: row.id,
-                username: row.username,
-                torn_id: row.torn_id,
-                apiKey
-              });
-            } catch (error) {
-              logger.error(`Error decrypting API key for user ${row.id}: ${error.message}`);
-              // Skip this user
-            }
-          }
-          
-          resolve(activeUsers);
-        });
+        if (err) {
+          logger.error(`Error getting active users: ${err.message}`);
+          reject(err);
+          return;
+        }
+        resolve(result);
       });
-    } catch (error) {
-      logger.error(`Error getting active users: ${error.message}`);
-      return [];
+    });
+
+    // getKeyValue wants the api_keys ROW id and its owner's user id (#55).
+    const users = new Map();
+    for (const row of rows) {
+      if (users.has(row.user_id)) continue;
+      try {
+        const apiKey = await apiKeyModel.getKeyValue(row.key_id, row.user_id);
+        if (keyGuard.isKeyPaused(apiKey)) continue;
+        users.set(row.user_id, { id: row.user_id, apiKey });
+      } catch (error) {
+        logger.error(`Error decrypting API key for user ${row.user_id}: ${error.message}`);
+      }
     }
+    return [...users.values()];
   }
 
   /**

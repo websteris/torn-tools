@@ -136,7 +136,7 @@ are never blocked.
 
 ## Environment Variables
 - `NODE_ENV`: Set to `development`, `test`, or `production`.
-- `PORT`: Port number for the server to listen on (defaults to 3000 if not specified).
+- `PORT`: Port number for the server to listen on (defaults to 3000 if not specified). If the port is in use, the server stops with exit code 1.
 - `DATABASE_URL`: PostgreSQL connection string for production.
 - `JWT_SECRET`: Secret key for JWT token signing.
 - `TORN_API_KEY`: API key for accessing the Torn API.

@@ -49,6 +49,12 @@ These services run in the background when the server is started and do not requi
    ```bash
    npm install
    ```
+   On a server, `npm ci --omit=dev` is enough. It includes `sqlite3`, which the
+   server needs in production as well: API keys, cached Torn data and the faction
+   tracker are stored in SQLite, next to the PostgreSQL database.
+   `npm audit` lists `tar` 7 under `sqlite3`. Don't force `tar` 8 with an override:
+   it no longer unpacks synchronously, which breaks sqlite3's build from source on
+   macOS and Windows. sqlite3 uses `tar` only on the source archive it ships.
 
 3. Set up the database:
    - For development and testing, SQLite is used by default.

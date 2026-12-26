@@ -5,6 +5,7 @@
 
 const TornApiClient = require('../torn-api/client');
 const { assertTornOk } = require('../torn-api/assert-ok');
+const { TRACKER_SELECTIONS, fromV2 } = require('./v2-faction');
 const dataProcessor = require('./data-processor');
 const warTracker = require('./war-tracker');
 const { logger } = require('../../utils/logger');
@@ -15,7 +16,7 @@ const apiClient = new TornApiClient();
  * Poll faction data from Torn API
  * @param {number} factionId - Faction ID to poll
  * @param {string} apiKey - API key to use
- * @param {Array<string>} [selections] - Specific data selections to fetch
+ * @param {Array<string>} [selections] - API v2 selections to fetch
  * @returns {Promise<Object>} Faction data
  */
 async function pollFactionData(factionId, apiKey, selections = null) {
@@ -23,20 +24,24 @@ async function pollFactionData(factionId, apiKey, selections = null) {
     logger.debug(`Polling faction data for faction ${factionId}`);
     
     // Default selections if not specified
-    const dataSelections = selections || ['basic', 'members', 'territory_wars', 'raid_wars', 'ranked_wars'];
+    const dataSelections = selections || TRACKER_SELECTIONS;
     
     // Fetch data from Torn API
-    const factionData = assertTornOk(await apiClient.getFactionData(apiKey, factionId, dataSelections));
+    const answer = assertTornOk(await apiClient.getFactionDataV2(apiKey, factionId, dataSelections));
     
-    if (!factionData) {
+    if (!answer) {
       throw new Error(`No data returned for faction ${factionId}`);
     }
     
+    const factionData = fromV2(factionId, answer);
+    
     // Process and store the faction data
-    await dataProcessor.processFactionData(factionId, factionData);
+    if (answer.basic) {
+      await dataProcessor.processFactionData(factionId, factionData);
+    }
     
     // Process war data if available
-    if (factionData.territory_wars || factionData.raid_wars || factionData.ranked_wars) {
+    if (answer.wars) {
       await warTracker.processWarData(factionId, factionData);
     }
     
@@ -97,35 +102,22 @@ async function pollWarData(factionId, warId, warType, apiKey) {
   try {
     logger.debug(`Polling ${warType} war data for war ${warId} of faction ${factionId}`);
     
-    // Determine which selection to use based on war type
-    let selection;
-    switch (warType) {
-      case 'territory':
-        selection = 'territory_wars';
-        break;
-      case 'raid':
-        selection = 'raid_wars';
-        break;
-      case 'ranked':
-        selection = 'ranked_wars';
-        break;
-      default:
-        throw new Error(`Invalid war type: ${warType}`);
+    if (!['territory', 'raid', 'ranked'].includes(warType)) {
+      throw new Error(`Invalid war type: ${warType}`);
     }
     
-    // Fetch faction data with specific war focus
-    const factionData = assertTornOk(await apiClient.getFactionData(apiKey, factionId, [selection]));
+    const answer = assertTornOk(await apiClient.getFactionDataV2(apiKey, factionId, ['wars']));
     
-    if (!factionData || !factionData[selection]) {
+    if (!answer || !answer.wars) {
       throw new Error(`No ${warType} war data returned for faction ${factionId}`);
     }
     
     // Process war data
-    const specificWarData = factionData[selection][warId] || null;
+    const specificWarData = fromV2(factionId, answer)[`${warType}_wars`][warId] || null;
     if (specificWarData) {
       await warTracker.processSpecificWarData(factionId, warId, warType, specificWarData);
     } else {
-      logger.warn(`War ${warId} not found in ${warType}_wars data for faction ${factionId}`);
+      logger.warn(`War ${warId} not found in the current ${warType} wars of faction ${factionId}`);
     }
     
     logger.debug(`Successfully polled and processed ${warType} war data for war ${warId}`);

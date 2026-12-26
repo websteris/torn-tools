@@ -92,3 +92,35 @@ describe('API: /api/keys is scoped to the authenticated user (#36)', () => {
     expect(apiKeyModel.create).not.toHaveBeenCalled();
   });
 });
+
+describe('API: POST /api/keys/:id/verify reads Torn\'s answer', () => {
+  // Torn reports a refused key as HTTP 200 with an { error } body.
+  const TornApiClient = require('../../services/torn-api/client');
+  const verify = async (answer) => {
+    authAs(42);
+    apiKeyModel.getKeyValue.mockResolvedValue('key');
+    const ask = jest.spyOn(TornApiClient.prototype, 'request').mockResolvedValue(answer);
+    try {
+      return await request(app).post('/api/keys/5/verify').set('Cookie', COOKIE).send({});
+    } finally {
+      ask.mockRestore();
+    }
+  };
+
+  test('a working key is valid', async () => {
+    const res = await verify({ player_id: 7 });
+    expect(res.body).toMatchObject({ valid: true, user_id: 7 });
+  });
+
+  test('an incorrect key is not valid', async () => {
+    const res = await verify({ error: { code: 2, error: 'Incorrect key' } });
+    expect(res.status).toBe(200);
+    expect(res.body.valid).toBe(false);
+  });
+
+  test('any other Torn error says nothing about the key -> 502', async () => {
+    const res = await verify({ error: { code: 9, error: 'API disabled' } });
+    expect(res.status).toBe(502);
+    expect(res.body.error.code).toBe('TORN_API_ERROR');
+  });
+});

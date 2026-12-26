@@ -6,6 +6,7 @@
 // Dependencies
 const axios = require('axios');
 const NodeCache = require('node-cache');
+const keyGuard = require('./key-guard');
 const { promisify } = require('util');
 const { logger } = require('../../utils/logger');
 const config = require('../../config/api-config');
@@ -56,11 +57,14 @@ class TornApiClient {
    * @param {Object} options - Request options
    * @param {string} options.endpoint - API endpoint
    * @param {string} options.apiKey - Torn API key
+   * @param {boolean} [options.recheckKey] - Ask Torn even if this key was paused
+   *   for something its owner can fix (see key-guard.js)
    * @param {string} options.section - API section (user, faction, etc.)
    * @param {string|number} options.id - ID for the request
    * @param {Object} options.selections - Selections to request
    * @param {boolean} options.bypassCache - Whether to bypass cache
    * @param {number} options.cacheTtl - Cache TTL for this request
+   * @param {number} [options.version] - 2 for Torn API v2, otherwise v1
    * @returns {Promise<Object>} API response data
    * @throws {Error} If API request fails
    */
@@ -72,7 +76,8 @@ class TornApiClient {
       id = '',
       selections = [],
       bypassCache = false,
-      cacheTtl
+      cacheTtl,
+      version = 1
     } = options;
 
     if (!apiKey) {
@@ -84,7 +89,9 @@ class TornApiClient {
     }
 
     // Build request URL
-    const url = this._buildUrl(section, id, selections);
+    const url = version === 2
+      ? this._buildV2Url(section, id, selections)
+      : this._buildUrl(section, id, selections);
     const cacheKey = this._getCacheKey(url, apiKey);
 
     // Check cache first unless bypass is requested
@@ -98,6 +105,14 @@ class TornApiClient {
 
     // Check rate limits before making request
     await this._checkRateLimit();
+
+    // After the wait, because the key can fail in the meantime. Same body as
+    // Torn's own answer, so callers handle it like any other Torn error.
+    const pausedAnswer = keyGuard.pausedAnswer(apiKey, url, options);
+    if (pausedAnswer) {
+      logger.debug(`Not sent, paused after Torn error ${pausedAnswer.error.code}: ${url}`);
+      return pausedAnswer;
+    }
 
     try {
       logger.debug(`Making request to ${url}`);
@@ -113,6 +128,8 @@ class TornApiClient {
         }
       });
 
+      keyGuard.noteAnswer(apiKey, url, response.data && response.data.error);
+
       // Cache successful responses
       if (response.data && !response.data.error) {
         this.cache.set(
@@ -124,6 +141,11 @@ class TornApiClient {
 
       return response.data;
     } catch (error) {
+      // A Torn error sent with an HTTP error status; _handleApiError kept its code
+      if (typeof error.code === 'number') {
+        keyGuard.noteAnswer(apiKey, url, { code: error.code, error: error.message });
+      }
+
       // All errors should be handled by the interceptor, but just in case
       if (!error.isHandled) {
         logger.error(`Unhandled API error: ${error.message}`);
@@ -196,6 +218,25 @@ class TornApiClient {
     }
 
     return url;
+  }
+
+  /**
+   * Build a v2 URL. The path that takes several selections at once,
+   * /v2/<section>, wants the id as a query parameter. Same encoding rules as
+   * _buildUrl: no caller value can change the host, path or other parameters.
+   * @private
+   * @param {string} section - API section
+   * @param {string|number} id - ID for the request, empty for the key's owner
+   * @param {Array<string>} selections - Selections to include
+   * @returns {string} Formatted URL
+   */
+  _buildV2Url(section, id, selections = []) {
+    const encode = (value) => encodeURIComponent(String(value));
+    const query = [`selections=${selections.map(encode).join(',')}`];
+    if (id !== '') {
+      query.push(`id=${encode(id)}`);
+    }
+    return `/v2/${encode(section)}?${query.join('&')}`;
   }
 
   /**
@@ -323,6 +364,26 @@ class TornApiClient {
       id: factionId,
       apiKey,
       selections,
+      ...options
+    });
+  }
+
+  /**
+   * Helper to make faction-related requests to Torn API v2, whose selection
+   * names and answers differ from v1
+   * @param {string} apiKey - Torn API key
+   * @param {string|number} factionId - Faction ID
+   * @param {Array<string>} selections - v2 data selections
+   * @param {Object} options - Additional request options
+   * @returns {Promise<Object>} Faction data
+   */
+  async getFactionDataV2(apiKey, factionId, selections, options = {}) {
+    return this.request({
+      section: 'faction',
+      id: factionId,
+      apiKey,
+      selections,
+      version: 2,
       ...options
     });
   }

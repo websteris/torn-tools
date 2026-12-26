@@ -29,7 +29,7 @@ beforeAll((done) => {
     const [status, body] = answer(url);
     res.writeHead(status, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(body));
-  }).listen(0, () => { // all addresses, like supertest: a 127.0.0.1 listener can share its port
+  }).listen(0, () => { // on 127.0.0.1, see tests/setup/loopback-servers.js
     baseUrl = `http://127.0.0.1:${server.address().port}`;
     done();
   });

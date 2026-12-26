@@ -16,6 +16,16 @@ const factionTrackerService = require('./services/faction-tracker/faction-tracke
 const { requireParsedBody, bodyParseErrorHandler } = require('./middleware/require-parsed-body');
 const { errorHandler } = require('./middleware/errors');
 
+/**
+ * Stops the server when it can't start properly. Exit code 1 and a message on
+ * stderr, so a service manager (or a person) sees that the start failed.
+ */
+function failStart(reason, error) {
+  if (process.env.NODE_ENV === 'test') throw error;
+  console.error(`Server not started: ${reason}`, error);
+  process.exit(1);
+}
+
 // Initialize Express app
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -63,7 +73,8 @@ try {
   console.log('API routes loaded successfully.');
   app.use('/api', apiRoutes);
 } catch (error) {
-  console.error('Error loading API routes:', error);
+  // Without its routes the server would still answer /health with "ok"
+  failStart('the API routes could not be loaded.', error);
 }
 
 // Body-parser failures (e.g. malformed JSON sent with Content-Type:
@@ -92,6 +103,11 @@ if (process.env.NODE_ENV !== 'test') {
     } catch (error) {
       console.error('Error starting services:', error);
     }
+  }).prependListener('error', (error) => {
+    // Express 5 also calls the callback above when listening fails, e.g. on a
+    // port in use: it would log "running" and poll Torn beside the server that
+    // has the port. This listener comes first and stops the process instead.
+    failStart(`cannot listen on port ${PORT}.`, error);
   });
 }
 

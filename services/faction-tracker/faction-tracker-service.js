@@ -16,6 +16,9 @@ class FactionTrackerService {
     // Default polling interval in milliseconds
     this.defaultPollingInterval = 20 * 1000; // 20 seconds
     
+    // Time a target faction was last polled: { targetFactionId: milliseconds }
+    this.targetPolls = new Map();
+    
     // Is the service running
     this.isRunning = false;
     
@@ -136,8 +139,8 @@ class FactionTrackerService {
           await this._saveTrackedFaction(factionId, trackedFaction);
           this.revision++;
           
-          // Start tracking target faction if not already tracked
-          await this._trackTargetFaction(targetFactionId, userId);
+          // Poll the new target now, later it goes along with this faction
+          this._pollTargetFaction(factionId, trackedFaction);
         }
         
         return true;
@@ -162,13 +165,8 @@ class FactionTrackerService {
       await this._saveTrackedFaction(factionId, newTrackedFaction);
       this.revision++;
       
-      // Start polling this faction
+      // Start polling this faction, and its target along with it
       this._startPollingFaction(factionId);
-      
-      // If target faction specified, track it too
-      if (targetFactionId) {
-        await this._trackTargetFaction(targetFactionId, userId);
-      }
       
       return true;
     } catch (error) {
@@ -486,7 +484,7 @@ class FactionTrackerService {
   }
 
   /**
-   * Poll faction data
+   * Poll a faction and its target
    * @param {number} factionId - Faction ID to poll
    * @private
    */
@@ -499,6 +497,23 @@ class FactionTrackerService {
     }
     
     trackedFaction.polling = true;
+    try {
+      const factionData = await this._pollOwnFaction(factionId, trackedFaction);
+      await this._pollTargetFaction(factionId, trackedFaction);
+      return factionData;
+    } finally {
+      trackedFaction.polling = false;
+    }
+  }
+
+  /**
+   * Poll the tracked faction itself. Logs its errors, so that the target is
+   * polled even when this fails.
+   * @param {number} factionId - Faction ID to poll
+   * @param {Object} trackedFaction - Its tracking entry
+   * @private
+   */
+  async _pollOwnFaction(factionId, trackedFaction) {
     try {
       // Get an API key from one of the tracking users
       const apiKey = await apiKeyManager.getApiKeyForUsers(trackedFaction.users);
@@ -515,47 +530,53 @@ class FactionTrackerService {
       trackedFaction.lastPoll = Date.now();
       await this._saveLastPoll(factionId, trackedFaction.lastPoll);
       
-      // If we have a target faction, poll that too, unless tracking was stopped
-      // or the target is tracked itself and so has its own timer
-      if (trackedFaction.targetFactionId
-          && this.trackedFactions.get(factionId) === trackedFaction
-          && !this.trackedFactions.has(trackedFaction.targetFactionId)) {
-        // Use a different API key if possible to distribute load
-        const otherApiKey = await apiKeyManager.getApiKeyForUsers(
-          trackedFaction.users, 
-          [apiKey] // exclude the key we just used
-        );
-        
-        if (otherApiKey) {
-          await factionPoller.pollFactionData(trackedFaction.targetFactionId, otherApiKey);
-        }
-      }
-      
       return factionData;
     } catch (error) {
       logger.error(`Error polling faction ${factionId}: ${error.message}`);
-    } finally {
-      trackedFaction.polling = false;
     }
   }
 
   /**
-   * Track a target faction (war opponent)
-   * @param {number} targetFactionId - Target faction ID
-   * @param {number} userId - User ID requesting tracking
+   * Poll the target (war opponent) of a tracked faction. The target has no
+   * tracking entry of its own: with one, it was still polled after its faction
+   * was stopped or had got another target.
+   * @param {number} factionId - The faction whose target to poll
+   * @param {Object} trackedFaction - Its tracking entry
    * @private
    */
-  async _trackTargetFaction(targetFactionId, userId) {
-    // If target faction is already being tracked, we don't need to do anything
-    if (this.trackedFactions.has(targetFactionId)) {
+  async _pollTargetFaction(factionId, trackedFaction) {
+    const { targetFactionId } = trackedFaction;
+    
+    // Not if tracking was stopped in the meantime, and not if somebody tracks
+    // the target itself, because then it has its own timer
+    if (!targetFactionId
+        || this.trackedFactions.get(factionId) !== trackedFaction
+        || this.trackedFactions.has(targetFactionId)) {
       return;
     }
     
-    // Start tracking target faction with same user
-    await this.trackFaction({
-      factionId: targetFactionId,
-      userId
-    });
+    // Another faction with the same target may just have polled it. Half the
+    // interval, because polls do not come at exact times.
+    const sinceLastPoll = Date.now() - (this.targetPolls.get(targetFactionId) || 0);
+    if (sinceLastPoll < trackedFaction.pollingInterval / 2) {
+      return;
+    }
+    this.targetPolls.set(targetFactionId, Date.now());
+    
+    try {
+      // The keys take turns, so this is another one than for the faction itself
+      // if there are several
+      const apiKey = await apiKeyManager.getApiKeyForUsers(trackedFaction.users);
+      
+      if (!apiKey) {
+        logger.error(`No valid API key found for target faction ${targetFactionId}`);
+        return;
+      }
+      
+      await factionPoller.pollFactionData(targetFactionId, apiKey);
+    } catch (error) {
+      logger.error(`Error polling target faction ${targetFactionId}: ${error.message}`);
+    }
   }
 }
 

@@ -61,6 +61,7 @@ beforeEach(async () => {
   jest.clearAllMocks();
   await query('DELETE FROM faction_tracking');
   tracker.trackedFactions = new Map();
+  tracker.targetPolls = new Map();
   apiKeyManager.getApiKeyForUser.mockResolvedValue('key');
   apiKeyManager.getApiKeyForUsers.mockResolvedValue('key');
   pollFactionData.mockResolvedValue({ ID: 1 });
@@ -202,4 +203,74 @@ test('a target with its own timer is not polled a second time', async () => {
   tracker.trackedFactions.delete(2000);
   await tracker._pollFaction(1000);
   expect(pollFactionData.mock.calls.map(([id]) => id)).toEqual([1000, 1000, 2000]);
+});
+
+// Polls started by trackFaction or a timer run on their own; wait for them
+const settle = async () => {
+  while ([...tracker.trackedFactions.values()].some((entry) => entry.polling)) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+};
+const polled = () => pollFactionData.mock.calls.map(([id]) => id);
+
+test('the target is polled with the faction, also with a single key, and is no entry of its own', async () => {
+  await tracker.trackFaction({ factionId: 1000, userId: 1, targetFactionId: 2000, pollingInterval: HOUR });
+  await settle();
+
+  expect(polled()).toEqual([1000, 2000]);
+  expect(live.size).toBe(1);
+  expect(tracker.getTrackedFactions()).toMatchObject([{ factionId: 1000, targetFactionId: 2000 }]);
+  // The only key must not be excluded
+  expect(apiKeyManager.getApiKeyForUsers.mock.calls).toEqual([[[1]], [[1]]]);
+});
+
+test('stopping a faction stops its target too, also after a reload', async () => {
+  await tracker.trackFaction({ factionId: 1000, userId: 1, targetFactionId: 2000, pollingInterval: HOUR });
+  await settle();
+  await tracker.stopTracking({ factionId: 1000, userId: 1 });
+  await tracker._loadTrackedFactions();
+
+  expect(tracker.getTrackedFactions()).toEqual([]);
+  expect(live.size).toBe(0);
+  expect(await query('SELECT * FROM faction_tracking')).toEqual([]);
+});
+
+test('a target somebody tracks itself stays when the faction is stopped', async () => {
+  await tracker.trackFaction({ factionId: 2000, userId: 1, pollingInterval: HOUR });
+  await tracker.trackFaction({ factionId: 1000, userId: 1, targetFactionId: 2000, pollingInterval: HOUR });
+  await settle();
+  await tracker.stopTracking({ factionId: 1000, userId: 1 });
+
+  expect(polled().sort()).toEqual([1000, 2000]);
+  expect(tracker.getTrackedFactions()).toMatchObject([{ factionId: 2000 }]);
+  expect(live.size).toBe(1);
+});
+
+test('a new target is polled at once and the old one no longer', async () => {
+  await tracker.trackFaction({ factionId: 1000, userId: 1, targetFactionId: 2000, pollingInterval: HOUR });
+  await settle();
+  await tracker.trackFaction({ factionId: 1000, userId: 1, targetFactionId: 3000 });
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(polled()).toEqual([1000, 2000, 3000]);
+
+  tracker.targetPolls.clear(); // an interval later
+  await tracker._pollFaction(1000);
+  expect(polled()).toEqual([1000, 2000, 3000, 1000, 3000]);
+  expect(live.size).toBe(1);
+});
+
+test('two factions with the same target poll it once', async () => {
+  await tracker.trackFaction({ factionId: 1000, userId: 1, targetFactionId: 3000, pollingInterval: HOUR });
+  await tracker.trackFaction({ factionId: 2000, userId: 2, targetFactionId: 3000, pollingInterval: HOUR });
+  await settle();
+
+  expect(polled().sort()).toEqual([1000, 2000, 3000]);
+});
+
+test('the target is polled even when the poll of the faction fails', async () => {
+  pollFactionData.mockRejectedValueOnce(new Error('Torn is down'));
+  await tracker.trackFaction({ factionId: 1000, userId: 1, targetFactionId: 2000, pollingInterval: HOUR });
+  await settle();
+
+  expect(polled()).toEqual([1000, 2000]);
 });

@@ -21,6 +21,25 @@ try {
   console.error(`Error creating log directory: ${error.message}`);
 }
 
+// Values of fields with these names never go into the log
+const SECRET_FIELD = /key$|key_value|password|token|secret|cookie|authorization/i;
+
+/**
+ * Text for the extra fields of a log call: the rest as JSON, a stack as it is.
+ */
+function formatMetadata({ stack, ...fields }) {
+  let text = '';
+  if (Object.keys(fields).length > 0) {
+    try {
+      text = ` ${JSON.stringify(fields, (name, value) => (SECRET_FIELD.test(name) ? '[hidden]' : value))}`;
+    } catch (error) {
+      // Circular or otherwise not JSON: a log call must never throw
+      text = ` (details not shown: ${Object.keys(fields).join(', ')})`;
+    }
+  }
+  return stack ? `${text}\n${stack}` : text;
+}
+
 // Define log format with enhanced metadata support
 const logFormat = winston.format.combine(
   winston.format.timestamp({
@@ -28,13 +47,17 @@ const logFormat = winston.format.combine(
   }),
   winston.format.errors({ stack: true }),
   winston.format.splat(),
-  winston.format.printf(({ level, message, timestamp, component = '', ...metadata }) => {
-    const metadataStr = Object.keys(metadata).length > 0 && 
-                        metadata.service !== 'torn-dashboard' ? 
-                        ` ${JSON.stringify(metadata)}` : '';
+  winston.format.printf(({ level, message, timestamp, component, service, exception, ...metadata }) => {
+    // Upper case for the word only: in a color code it turns "red" (ESC[31m)
+    // into "delete 31 lines" (ESC[31M), which wipes the line in a terminal
+    const levelName = level.replace(/\u001b\[\d+m|[a-z]+/g,
+      part => (part.startsWith('\u001b') ? part : part.toUpperCase()));
+    // The message of an uncaught exception already holds the stack
+    const details = exception ? '' : formatMetadata(metadata);
     
-    const componentPrefix = component ? `[${component}] ` : '';
-    return `[${timestamp}] [${level.toUpperCase()}]${component ? ` [${component}]` : ''} ${message}${metadataStr}`;
+    return `[${timestamp}] [${levelName}]${component ? ` [${component}]` : ''} ${message}${details}`
+      // Torn takes the API key in the address, and errors can quote the address
+      .replace(/([?&]key=)[^&\s"']+/gi, '$1[hidden]');
   })
 );
 

@@ -72,7 +72,9 @@ function errorHandler(err, req, res, next) {
 
   if (appErr.status >= 500) {
     // Log the real cause; return only a generic message + code.
-    logger.error(`[${appErr.code}] ${err && err.message}`, { stack: err && err.stack });
+    // The path without its query, which can hold a Torn API key.
+    const route = req && req.method ? ` ${req.method} ${req.baseUrl || ''}${req.path || ''}:` : '';
+    logger.error(`[${appErr.code}]${route} ${err && err.message}`, { stack: err && err.stack });
     return res.status(appErr.status).json({
       success: false,
       error: { code: appErr.code, message: GENERIC_5XX[appErr.code] || 'Internal server error' },

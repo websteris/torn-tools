@@ -27,7 +27,11 @@ async function pollFactionData(factionId, apiKey, selections = null) {
     const dataSelections = selections || TRACKER_SELECTIONS;
     
     // Fetch data from Torn API
-    const answer = assertTornOk(await apiClient.getFactionDataV2(apiKey, factionId, dataSelections));
+    // Always ask Torn: the client keeps answers for 60 s, longer than the time
+    // between two polls, and an old answer would be stored again as if it were new
+    const answer = assertTornOk(
+      await apiClient.getFactionDataV2(apiKey, factionId, dataSelections, { bypassCache: true })
+    );
     
     if (!answer) {
       throw new Error(`No data returned for faction ${factionId}`);

@@ -170,3 +170,36 @@ test('a slow poll is not started a second time, and the next one runs after it',
   await tracker._pollFaction(1000);
   expect(pollFactionData).toHaveBeenCalledTimes(2);
 });
+
+test('tracking again with another interval changes it, also in the database', async () => {
+  await tracker.trackFaction({ factionId: 1000, userId: 1, pollingInterval: HOUR });
+  await tracker.trackFaction({ factionId: 1000, userId: 1, pollingInterval: 2 * HOUR });
+
+  expect(tracker.getTrackedFactions()).toMatchObject([{ factionId: 1000, pollingInterval: 2 * HOUR }]);
+  expect(setSpy).toHaveBeenLastCalledWith(expect.any(Function), 2 * HOUR);
+  expect(live.size).toBe(1);
+  expect(await query('SELECT polling_interval FROM faction_tracking')).toEqual([{ polling_interval: 2 * HOUR }]);
+});
+
+test('tracking again without an interval keeps the one that was set', async () => {
+  await tracker.trackFaction({ factionId: 1000, userId: 1, pollingInterval: HOUR });
+  await tracker.trackFaction({ factionId: 1000, userId: 2 });
+
+  expect(tracker.getTrackedFactions()).toMatchObject([{ pollingInterval: HOUR, userCount: 2 }]);
+  expect(await query('SELECT polling_interval FROM faction_tracking')).toEqual([{ polling_interval: HOUR }]);
+});
+
+test('a target with its own timer is not polled a second time', async () => {
+  const entry = (targetFactionId) => ({
+    users: [1], pollingInterval: HOUR, lastPoll: 0, targetFactionId, interval: null,
+  });
+  tracker.trackedFactions.set(1000, entry(2000));
+  tracker.trackedFactions.set(2000, entry(null));
+  await tracker._pollFaction(1000);
+  expect(pollFactionData.mock.calls.map(([id]) => id)).toEqual([1000]);
+
+  // Nobody tracks the target itself any more: it goes along with the faction
+  tracker.trackedFactions.delete(2000);
+  await tracker._pollFaction(1000);
+  expect(pollFactionData.mock.calls.map(([id]) => id)).toEqual([1000, 1000, 2000]);
+});

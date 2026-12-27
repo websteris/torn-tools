@@ -16,6 +16,7 @@ const pollingService = require('./services/polling/polling-service');
 const factionTrackerService = require('./services/faction-tracker/faction-tracker-service');
 const { requireParsedBody, bodyParseErrorHandler } = require('./middleware/require-parsed-body');
 const { errorHandler } = require('./middleware/errors');
+const { verifyCsrf, allowedOrigins } = require('./middleware/csrf');
 
 /**
  * Stops the server when it can't start properly. Exit code 1 and a message on
@@ -34,7 +35,7 @@ const PORT = process.env.PORT || 3000;
 // Middleware
 app.use(helmet()); // Security headers
 app.use(cors({ 
-  origin: process.env.CORS_ORIGIN || 'http://localhost:8080',
+  origin: allowedOrigins(), // CORS_ORIGIN may hold several, separated by commas
   credentials: true
 })); // CORS support with credentials
 app.use(compression()); // Response compression
@@ -59,7 +60,6 @@ app.use('/api', generalLimiter);
 // CSRF defense: state-changing /api requests must originate from our own app
 // (Sec-Fetch-Site / Origin verification). Mounted before the routers so a forged
 // cross-site request is rejected without reaching a handler. See middleware/csrf.js.
-const { verifyCsrf } = require('./middleware/csrf');
 app.use('/api', verifyCsrf);
 
 // Basic health check endpoint

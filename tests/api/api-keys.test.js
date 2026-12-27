@@ -65,7 +65,8 @@ describe('API: /api/keys is scoped to the authenticated user (#36)', () => {
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
     // The identity flows from the validated token (player_id 42), never req.userId=1.
-    expect(apiKeyModel.findByUserId).toHaveBeenCalledWith(42);
+    // true: keys that are switched off are listed too.
+    expect(apiKeyModel.findByUserId).toHaveBeenCalledWith(42, true);
   });
 
   test('GET /api/keys/:id for another user\'s key -> 404 (model filters by user_id)', async () => {
@@ -98,6 +99,7 @@ describe('API: POST /api/keys/:id/verify reads Torn\'s answer', () => {
   const TornApiClient = require('../../services/torn-api/client');
   const verify = async (answer) => {
     authAs(42);
+    apiKeyModel.findById.mockResolvedValue({ id: 5, active: 1 });
     apiKeyModel.getKeyValue.mockResolvedValue('key');
     const ask = jest.spyOn(TornApiClient.prototype, 'request').mockResolvedValue(answer);
     try {

@@ -36,6 +36,9 @@ router.post('/register', validate({ body: schemas.registerBody }), async (req, r
     if (error.code === 'USER_EXISTS') {
       return next(validationError('User already exists'));
     }
+    if (error.code === 'USERNAME_TAKEN') {
+      return next(validationError('Username already taken', 'username'));
+    }
     return next(error);
   }
 });

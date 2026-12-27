@@ -3,6 +3,7 @@
  * @description Service for accessing cached Torn API data
  */
 
+const { noApiKey } = require('../../middleware/errors');
 const TornApiClient = require('../torn-api/client');
 const { assertTornOk } = require('../torn-api/assert-ok');
 const keyGuard = require('../torn-api/key-guard');
@@ -61,7 +62,7 @@ class DataService {
       const apiKey = await this._getUserApiKey(userId, apiKeyId);
       
       if (!apiKey) {
-        throw new Error('No valid API key found for user');
+        throw noApiKey();
       }
       
       // Fetch from API
@@ -122,7 +123,7 @@ class DataService {
       }
       
       if (!apiKey) {
-        throw new Error('No valid API key found');
+        throw noApiKey();
       }
       
       // Fetch from API
@@ -169,7 +170,7 @@ class DataService {
       const apiKey = await this._getApiKey(userId);
       
       if (!apiKey) {
-        throw new Error('No valid API key found');
+        throw noApiKey();
       }
       
       // Fetch from API

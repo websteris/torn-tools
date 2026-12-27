@@ -7,6 +7,7 @@
 const axios = require('axios');
 const NodeCache = require('node-cache');
 const keyGuard = require('./key-guard');
+const rateLimiter = require('./rate-limiter');
 const { promisify } = require('util');
 const { logger } = require('../../utils/logger');
 const config = require('../../config/api-config');
@@ -32,9 +33,7 @@ class TornApiClient {
     });
     
     // Rate limiting configuration
-    this.rateLimit = options.rateLimit || config.tornApi.rateLimit || 100; // Default 100 requests per minute
-    this.rateLimitWindow = 60 * 1000; // 1 minute in milliseconds
-    this.requestTimestamps = [];
+    this.rateLimit = options.rateLimit || config.tornApi.rateLimit || 100; // Default 100 requests per minute and key
     
     // Set up axios instance with defaults
     this.http = axios.create({
@@ -105,7 +104,7 @@ class TornApiClient {
     }
 
     // Check rate limits before making request
-    await this._checkRateLimit();
+    await this._checkRateLimit(apiKey);
 
     // After the wait, because the key can fail in the meantime. Same body as
     // Torn's own answer, so callers handle it like any other Torn error.
@@ -117,9 +116,6 @@ class TornApiClient {
 
     try {
       logger.debug(`Making request to ${url}`);
-      
-      // Track request timestamp for rate limiting
-      this.requestTimestamps.push(Date.now());
       
       // Make the actual request
       const response = await this.http.get(url, {
@@ -255,30 +251,13 @@ class TornApiClient {
   }
 
   /**
-   * Check if we're within rate limits and delay if necessary
+   * Wait until this key may send another request, and count it
    * @private
+   * @param {string} apiKey - Torn API key
    * @returns {Promise<void>}
    */
-  async _checkRateLimit() {
-    const now = Date.now();
-    
-    // Remove timestamps older than our window
-    this.requestTimestamps = this.requestTimestamps.filter(
-      timestamp => now - timestamp < this.rateLimitWindow
-    );
-    
-    // If we've hit the rate limit, delay the request
-    if (this.requestTimestamps.length >= this.rateLimit) {
-      const oldestTimestamp = this.requestTimestamps[0];
-      const timeToWait = this.rateLimitWindow - (now - oldestTimestamp);
-      
-      logger.warn(`Rate limit approached, delaying request by ${timeToWait}ms`);
-      
-      // Wait until we can make another request
-      if (timeToWait > 0) {
-        await new Promise(resolve => setTimeout(resolve, timeToWait + 100)); // Add buffer
-      }
-    }
+  async _checkRateLimit(apiKey) {
+    await rateLimiter.takeTurn(apiKey, this.rateLimit);
   }
 
   /**

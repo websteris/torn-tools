@@ -13,6 +13,17 @@ const INVOLVES_FACTION = `(faction_id = ? OR assaulting_faction = ? OR defending
         OR (war_type = 'ranked' AND war_id IN (SELECT war_id FROM faction_war_factions WHERE faction_id = ?)))`;
 const involvesParams = (factionId) => Array(5).fill(factionId);
 
+const OWN_SCORE = `(SELECT score FROM faction_war_factions side
+        WHERE side.war_id = faction_wars.war_id AND side.faction_id = ?) AS own_score`;
+
+// score, assaulting and defending of a raid or territory war are stored for the
+// faction polled last. Turn them to the faction that is asked for.
+function seenBy(factionId, { own_score: ownScore, ...war }) {
+  if (war.war_type === 'ranked' || ownScore === null || ownScore === undefined) return war;
+  const defending = Number(war.defending_faction) === Number(factionId);
+  return { ...war, score: ownScore, defending: Number(defending), assaulting: Number(!defending) };
+}
+
 /**
  * Process war data from faction data
  * @param {number} factionId - Faction ID
@@ -80,7 +91,6 @@ async function processSpecificWarData(factionId, warId, warType, warData, timest
     
     if (warType === 'ranked') {
       const warDetails = warData.war || {};
-      const factions = warData.factions || {};
       
       warRecord.start_time = warDetails.start || 0;
       warRecord.end_time = warDetails.end || 0;
@@ -88,17 +98,6 @@ async function processSpecificWarData(factionId, warId, warType, warData, timest
       warRecord.winner = warDetails.winner || 0;
       
       await storeWarData(warRecord);
-      
-      for (const [rivalFactionId, factionData] of Object.entries(factions)) {
-        await storeWarFactionData(warId, rivalFactionId, {
-          war_id: warId,
-          faction_id: rivalFactionId,
-          name: factionData.name,
-          score: factionData.score,
-          chain: factionData.chain,
-          timestamp: now
-        });
-      }
     } else if (warType === 'territory' || warType === 'raid') {
       warRecord.defending = warData.defending || false;
       warRecord.assaulting = warData.assaulting || false;
@@ -119,6 +118,17 @@ async function processSpecificWarData(factionId, warId, warType, warData, timest
       }
       
       await storeWarData(warRecord);
+    }
+    
+    for (const [rivalFactionId, factionData] of Object.entries(warData.factions || {})) {
+      await storeWarFactionData(warId, rivalFactionId, {
+        war_id: warId,
+        faction_id: rivalFactionId,
+        name: factionData.name,
+        score: factionData.score,
+        chain: factionData.chain,
+        timestamp: now
+      });
     }
   } catch (error) {
     logger.error(`Error processing specific war data for war ${warId}: ${error.message}`);
@@ -240,18 +250,18 @@ async function getActiveWars(factionId) {
 
     return new Promise((resolve, reject) => {
       db.all(`
-        SELECT * FROM faction_wars
+        SELECT *, ${OWN_SCORE} FROM faction_wars
         WHERE ${INVOLVES_FACTION}
         AND (end_time = 0 OR end_time > ?)
         ORDER BY start_time DESC
-      `, [...involvesParams(factionId), Math.floor(Date.now() / 1000)], (err, rows) => {
+      `, [factionId, ...involvesParams(factionId), Math.floor(Date.now() / 1000)], (err, rows) => {
         db.close();
         if (err) {
           logger.error(`Error getting active wars: ${err.message}`);
           resolve([]);
           return;
         }
-        resolve(rows || []);
+        resolve((rows || []).map((war) => seenBy(factionId, war)));
       });
     }).catch(() => []);
   } catch (error) {
@@ -272,18 +282,18 @@ async function getWarHistory(factionId, limit = 10) {
     
     return new Promise((resolve, reject) => {
       db.all(`
-        SELECT * FROM faction_wars 
+        SELECT *, ${OWN_SCORE} FROM faction_wars 
         WHERE ${INVOLVES_FACTION}
         ORDER BY start_time DESC
         LIMIT ?
-      `, [...involvesParams(factionId), limit], (err, rows) => {
+      `, [factionId, ...involvesParams(factionId), limit], (err, rows) => {
         db.close();
         if (err) {
           logger.error(`Error getting war history: ${err.message}`);
           reject(err);
           return;
         }
-        resolve(rows || []);
+        resolve((rows || []).map((war) => seenBy(factionId, war)));
       });
     });
   } catch (error) {
@@ -306,7 +316,7 @@ async function getWarDetails(warId, warType) {
       db.get(`
         SELECT * FROM faction_wars 
         WHERE war_id = ? AND war_type = ?
-      `, [warId, warType], async (err, warRow) => {
+      `, [warId, warType], (err, warRow) => {
         if (err) {
           db.close();
           logger.error(`Error getting war details: ${err.message}`);
@@ -320,24 +330,19 @@ async function getWarDetails(warId, warType) {
           return;
         }
         
-        if (warType === 'ranked') {
-          db.all(`
-            SELECT * FROM faction_war_factions
-            WHERE war_id = ?
-          `, [warId], (err, factionsRows) => {
-            db.close();
-            if (err) {
-              logger.error(`Error getting war faction details: ${err.message}`);
-              reject(err);
-              return;
-            }
-            warRow.factions = factionsRows || [];
-            resolve(warRow);
-          });
-        } else {
+        db.all(`
+          SELECT * FROM faction_war_factions
+          WHERE war_id = ?
+        `, [warId], (err, factionsRows) => {
           db.close();
+          if (err) {
+            logger.error(`Error getting war faction details: ${err.message}`);
+            reject(err);
+            return;
+          }
+          warRow.factions = factionsRows || [];
           resolve(warRow);
-        }
+        });
       });
     });
   } catch (error) {
@@ -364,22 +369,21 @@ async function getWarOpponents(factionId) {
       let userScore = null;
       let opponentScore = null;
 
-      if (warType === 'territory') {
+      if (warType === 'territory' || warType === 'raid') {
+        const aggressorId = warType === 'raid' ? war.raiding_faction : war.assaulting_faction;
         if (parseInt(war.defending_faction) === parseInt(factionId)) {
-          opponentId = war.assaulting_faction;
+          opponentId = aggressorId;
           userScore = war.score;
-        } else if (parseInt(war.assaulting_faction) === parseInt(factionId)) {
+        } else if (parseInt(aggressorId) === parseInt(factionId)) {
           opponentId = war.defending_faction;
           userScore = war.score;
         }
-      } else if (warType === 'raid') {
-        if (parseInt(war.defending_faction) === parseInt(factionId)) {
-          opponentId = war.raiding_faction;
-          userScore = war.score;
-        } else if (parseInt(war.raiding_faction) === parseInt(factionId)) {
-          opponentId = war.defending_faction;
-          userScore = war.score;
-        }
+        
+        const details = await getWarDetails(war.war_id, warType);
+        const opponent = (details?.factions || [])
+          .find((side) => Number(side.faction_id) === Number(opponentId));
+        opponentName = opponent?.name ?? null;
+        opponentScore = opponent?.score ?? null;
       } else if (warType === 'ranked') {
         const warDetails = await getWarDetails(war.war_id, warType);
         if (warDetails && warDetails.factions) {

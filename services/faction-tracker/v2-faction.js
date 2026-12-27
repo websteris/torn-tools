@@ -12,6 +12,8 @@ const byId = (list, idField, convert) => Object.fromEntries(
   (list || []).map((entry) => [entry[idField], convert(entry)])
 );
 
+const warSides = (war) => byId(war.factions, 'id', ({ name, score, chain }) => ({ name, score, chain }));
+
 function rankedWar(war) {
   return {
     war: {
@@ -20,7 +22,7 @@ function rankedWar(war) {
       target: war.target,
       winner: war.winner || 0
     },
-    factions: byId(war.factions, 'id', ({ name, score, chain }) => ({ name, score, chain }))
+    factions: warSides(war)
   };
 }
 
@@ -39,7 +41,8 @@ function twoSidedWar(war, factionId, aggressorField) {
     defending: defender.id === Number(factionId),
     score: own.score || 0,
     start: war.start,
-    end: war.end || 0
+    end: war.end || 0,
+    factions: warSides(war)
   };
 }
 

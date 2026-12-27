@@ -14,6 +14,16 @@ const { schemas } = require('./schemas');
 const { notFound, validationError, internal } = require('../middleware/errors');
 
 /**
+ * The schemas also accept digits as text ("1000"), which is all a form post can
+ * send. The tracker looks factions up by number and would not find "1000".
+ */
+const numbers = (body) => Object.fromEntries(
+  Object.entries(body)
+    .filter(([, value]) => value !== undefined)
+    .map(([name, value]) => [name, Number(value)])
+);
+
+/**
  * Get all tracked factions
  * GET /api/faction-tracker/factions
  */
@@ -36,7 +46,7 @@ router.get('/factions', authenticate, async (req, res, next) => {
  */
 router.post('/track', authenticate, validate({ body: schemas.trackBody }), async (req, res, next) => {
   try {
-    const { factionId, targetFactionId, pollingInterval } = req.body;  // validated by schema
+    const { factionId, targetFactionId, pollingInterval } = numbers(req.body);  // validated by schema
     const userId = req.user.id;
     
     const success = await factionTrackerService.trackFaction({
@@ -65,7 +75,7 @@ router.post('/track', authenticate, validate({ body: schemas.trackBody }), async
  */
 router.post('/stop', authenticate, validate({ body: schemas.stopBody }), async (req, res, next) => {
   try {
-    const { factionId } = req.body;
+    const { factionId } = numbers(req.body);
     const userId = req.user.id;
     
     const success = await factionTrackerService.stopTracking({

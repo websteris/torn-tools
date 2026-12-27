@@ -200,20 +200,20 @@ describe('Module: FactionTrackerService', () => {
       factionTrackerService._saveTrackedFaction = originalSaveTrackedFaction;
     });
     
-    test('should return false if no API key is found', async () => {
+    test('should refuse with a reason if no API key is found', async () => {
       // Arrange
       const factionId = 1000;
       const userId = 1;
       apiKeyManager.getApiKeyForUser.mockResolvedValue(null);
       
       // Act
-      const result = await factionTrackerService.trackFaction({
+      const tracking = factionTrackerService.trackFaction({
         factionId,
         userId
       });
       
       // Assert
-      expect(result).toBe(false);
+      await expect(tracking).rejects.toMatchObject({ code: 'FORBIDDEN' });
       expect(apiKeyManager.getApiKeyForUser).toHaveBeenCalledWith(userId);
       expect(factionTrackerService.trackedFactions.has(factionId)).toBe(false);
     });

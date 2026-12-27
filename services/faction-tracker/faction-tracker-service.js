@@ -7,6 +7,11 @@ const { logger } = require('../../utils/logger');
 const factionPoller = require('./faction-poller');
 const apiKeyManager = require('./api-key-manager');
 const { getConnection } = require('../../db/schema');
+const { forbidden } = require('../../middleware/errors');
+
+// The longest time a timer takes (almost 25 days). Node makes 1 ms of anything
+// longer, which would poll Torn without a pause.
+const MAX_INTERVAL = 2 ** 31 - 1;
 
 class FactionTrackerService {
   constructor() {
@@ -25,6 +30,9 @@ class FactionTrackerService {
     // Goes up whenever trackFaction/stopTracking/stop changes the tracking, so a
     // database reload that was already under way knows its rows are out of date
     this.revision = 0;
+    
+    // Settles when the last trackFaction/stopTracking is done
+    this.lastChange = Promise.resolve();
   }
 
   /**
@@ -76,98 +84,51 @@ class FactionTrackerService {
   }
 
   /**
+   * Run changes to the tracking one after the other. Each is saved first and
+   * only then made in memory, so the next one must not start in between.
+   * @param {Function} change - The change to make
+   * @returns {Promise<*>} What the change returns
+   * @private
+   */
+  _inTurn(change) {
+    const result = this.lastChange.then(change);
+    this.lastChange = result.catch(() => {});
+    return result;
+  }
+
+  /**
    * Start tracking a faction
    * @param {Object} options - Tracking options
    * @param {number} options.factionId - Faction ID to track
    * @param {number} options.userId - User ID requesting tracking
    * @param {number} [options.targetFactionId] - Target faction ID (war opponent)
    * @param {number} [options.pollingInterval] - Custom polling interval
-   * @returns {Promise<boolean>} Success status
+   * @returns {Promise<boolean>} Success status. When false nothing has changed.
+   * @throws {AppError} FORBIDDEN when the user has no active Torn API key
    */
   async trackFaction(options) {
-    const { factionId, userId, targetFactionId, pollingInterval } = options;
+    const { factionId, userId } = options;
     
     if (!factionId || !userId) {
       logger.error('Faction ID and User ID are required for tracking');
       return false;
     }
     
+    let apiKey;
     try {
-      // Get the API key for this user
-      const apiKey = await apiKeyManager.getApiKeyForUser(userId);
-      
-      if (!apiKey) {
-        logger.error(`No valid API key found for user ${userId}`);
-        return false;
-      }
-      
-      // Check if faction is already being tracked
-      if (this.trackedFactions.has(factionId)) {
-        const trackedFaction = this.trackedFactions.get(factionId);
-        
-        // Add user to tracking list if not already there
-        if (!trackedFaction.users.includes(userId)) {
-          trackedFaction.users.push(userId);
-          
-          // Save to database
-          this.revision++;
-          await this._saveTrackedFaction(factionId, trackedFaction);
-          this.revision++;
-        }
-        
-        // If another polling interval is asked for, use it from now on
-        if (pollingInterval && pollingInterval !== trackedFaction.pollingInterval) {
-          trackedFaction.pollingInterval = pollingInterval;
-          
-          // Save to database
-          this.revision++;
-          await this._saveTrackedFaction(factionId, trackedFaction);
-          this.revision++;
-          
-          // Restart the timer, unless tracking was stopped in the meantime
-          if (this.trackedFactions.get(factionId) === trackedFaction) {
-            this._startPollingFaction(factionId);
-          }
-        }
-        
-        // If target faction specified, add/update it
-        if (targetFactionId && targetFactionId !== trackedFaction.targetFactionId) {
-          trackedFaction.targetFactionId = targetFactionId;
-          
-          // Save to database
-          this.revision++;
-          await this._saveTrackedFaction(factionId, trackedFaction);
-          this.revision++;
-          
-          // Poll the new target now, later it goes along with this faction
-          this._pollTargetFaction(factionId, trackedFaction);
-        }
-        
-        return true;
-      }
-      
-      // Create new tracking entry
-      const interval = pollingInterval || this.defaultPollingInterval;
-      const newTrackedFaction = {
-        pollingInterval: interval,
-        lastPoll: 0,
-        users: [userId],
-        targetFactionId: targetFactionId || null,
-        interval: null
-      };
-      
-      // Add to tracking map
-      this.trackedFactions.set(factionId, newTrackedFaction);
-      
-      // Save to database. Bumped on both sides: a reload that read the table
-      // before this row was written must not drop the faction again.
-      this.revision++;
-      await this._saveTrackedFaction(factionId, newTrackedFaction);
-      this.revision++;
-      
-      // Start polling this faction, and its target along with it
-      this._startPollingFaction(factionId);
-      
+      apiKey = await apiKeyManager.getApiKeyForUser(userId);
+    } catch (error) {
+      logger.error(`Error tracking faction ${factionId}: ${error.message}`);
+      return false;
+    }
+    
+    if (!apiKey) {
+      logger.warn(`No valid API key found for user ${userId}`);
+      throw forbidden('No active Torn API key: add one, or switch one on, to track a faction');
+    }
+    
+    try {
+      await this._inTurn(() => this._track(options));
       return true;
     } catch (error) {
       logger.error(`Error tracking faction ${factionId}: ${error.message}`);
@@ -176,11 +137,60 @@ class FactionTrackerService {
   }
 
   /**
+   * Save the tracking a user asked for, then use it
+   * @param {Object} options - See trackFaction
+   * @private
+   */
+  async _track({ factionId, userId, targetFactionId, pollingInterval }) {
+    const before = this.trackedFactions.get(factionId);
+    const users = before ? before.users : [];
+    
+    // What was not asked for stays as it is
+    const wanted = {
+      users: users.includes(userId) ? users : [...users, userId],
+      pollingInterval: pollingInterval || (before && before.pollingInterval) || this.defaultPollingInterval,
+      targetFactionId: targetFactionId || (before && before.targetFactionId) || null,
+      lastPoll: before ? before.lastPoll : 0
+    };
+    
+    if (before
+        && wanted.users === before.users
+        && wanted.pollingInterval === before.pollingInterval
+        && wanted.targetFactionId === (before.targetFactionId || null)) {
+      return;
+    }
+    
+    // Bumped on both sides: a reload that read the table before this row was
+    // written must not drop the faction again.
+    this.revision++;
+    await this._saveTrackedFaction(factionId, wanted);
+    this.revision++;
+    
+    // Looked up again, a reload during the save may have loaded the row already
+    const existing = this.trackedFactions.get(factionId);
+    const entry = existing || { lastPoll: 0, interval: null };
+    const restart = !existing || existing.pollingInterval !== wanted.pollingInterval;
+    const newTarget = wanted.targetFactionId !== ((before && before.targetFactionId) || null);
+    entry.users = wanted.users;
+    entry.pollingInterval = wanted.pollingInterval;
+    entry.targetFactionId = wanted.targetFactionId;
+    this.trackedFactions.set(factionId, entry);
+    
+    if (restart) {
+      // Polls the faction at once, and its target along with it
+      this._startPollingFaction(factionId);
+    } else if (newTarget) {
+      // Poll the new target now, later it goes along with this faction
+      this._pollTargetFaction(factionId, entry);
+    }
+  }
+
+  /**
    * Stop tracking a faction for a user
    * @param {Object} options - Options
    * @param {number} options.factionId - Faction ID
    * @param {number} options.userId - User ID
-   * @returns {Promise<boolean>} Success status
+   * @returns {Promise<boolean>} Success status. When false nothing has changed.
    */
   async stopTracking(options) {
     const { factionId, userId } = options;
@@ -191,40 +201,48 @@ class FactionTrackerService {
     }
     
     try {
-      // Check if faction is being tracked
-      if (!this.trackedFactions.has(factionId)) {
-        return true; // Already not tracking
-      }
-      
-      const trackedFaction = this.trackedFactions.get(factionId);
-      this.revision++;
-      
-      // Remove user from tracking list
-      const userIndex = trackedFaction.users.indexOf(userId);
-      if (userIndex !== -1) {
-        trackedFaction.users.splice(userIndex, 1);
-      }
-      
-      // If no users left, stop tracking
-      if (trackedFaction.users.length === 0) {
-        if (trackedFaction.interval) {
-          clearInterval(trackedFaction.interval);
-        }
-        
-        this.trackedFactions.delete(factionId);
-        
-        // Remove from database
-        await this._removeTrackedFaction(factionId);
-      } else {
-        // Update in database
-        await this._saveTrackedFaction(factionId, trackedFaction);
-      }
-      this.revision++;
-      
+      await this._inTurn(() => this._untrack(options));
       return true;
     } catch (error) {
       logger.error(`Error stopping faction tracking ${factionId}: ${error.message}`);
       return false;
+    }
+  }
+
+  /**
+   * Save that a user no longer tracks a faction, then stop polling it if that
+   * was the last one
+   * @param {Object} options - See stopTracking
+   * @private
+   */
+  async _untrack({ factionId, userId }) {
+    const before = this.trackedFactions.get(factionId);
+    
+    if (!before) {
+      return; // Already not tracking
+    }
+    
+    const users = before.users.filter((id) => id !== userId);
+    
+    this.revision++;
+    if (users.length === 0) {
+      await this._removeTrackedFaction(factionId);
+    } else {
+      await this._saveTrackedFaction(factionId, { ...before, users });
+    }
+    this.revision++;
+    
+    // Looked up again, a reload during the save may have dropped it already
+    const entry = this.trackedFactions.get(factionId);
+    if (!entry) {
+      return;
+    }
+    
+    entry.users = users;
+    if (users.length === 0) {
+      clearInterval(entry.interval);
+      entry.interval = null;
+      this.trackedFactions.delete(factionId);
     }
   }
 
@@ -373,6 +391,7 @@ class FactionTrackerService {
       });
     } catch (error) {
       logger.error(`Error in _saveTrackedFaction: ${error.message}`);
+      throw error;
     }
   }
 
@@ -430,6 +449,7 @@ class FactionTrackerService {
       });
     } catch (error) {
       logger.error(`Error in _removeTrackedFaction: ${error.message}`);
+      throw error;
     }
   }
 
@@ -477,7 +497,7 @@ class FactionTrackerService {
     // Start new polling interval
     trackedFaction.interval = setInterval(async () => {
       await this._pollFaction(factionId);
-    }, trackedFaction.pollingInterval);
+    }, Math.min(trackedFaction.pollingInterval, MAX_INTERVAL));
     
     // Poll immediately
     this._pollFaction(factionId);

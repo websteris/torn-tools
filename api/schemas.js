@@ -27,7 +27,7 @@ const schemas = {
   trackBody: z.object({
     factionId: positiveInt,
     targetFactionId: positiveInt.optional(),
-    pollingInterval: z.coerce.number().int().min(30_000).optional(), // ms; >= 30s
+    pollingInterval: z.coerce.number().int().min(30_000).max(2 ** 31 - 1).optional(), // ms; >= 30s, <= the longest timer (24.8 days)
   }),
   stopBody: z.object({ factionId: positiveInt }),
   historyQuery: z.object({ limit: z.coerce.number().int().min(1).max(100).optional() }),

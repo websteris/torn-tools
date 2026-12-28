@@ -5,6 +5,7 @@
 
 const db = require('../db');
 const logger = require('../utils/logger').logger;
+const { parseJsonFields } = require('../utils/parse-json-fields');
 
 /**
  * Get all user accounts
@@ -81,22 +82,7 @@ async function createUserAccount(userData) {
     
     const [user] = await db('user_accounts').insert(dataToInsert).returning('*');
     
-    // Parse JSON fields for return
-    if (user.preferences) {
-      try {
-        user.preferences = JSON.parse(user.preferences);
-      } catch (e) {
-        logger.warn(`Failed to parse preferences for user ${user.player_id}`);
-      }
-    }
-    
-    if (user.raw_data) {
-      try {
-        user.raw_data = JSON.parse(user.raw_data);
-      } catch (e) {
-        logger.warn(`Failed to parse raw_data for user ${user.player_id}`);
-      }
-    }
+    parseJsonFields(user, ['preferences', 'raw_data'], `user ${user.player_id}`);
     
     logger.info(`Created user account: ${userData.username} (ID: ${userData.player_id})`);
     return user;
@@ -135,22 +121,7 @@ async function updateUserAccount(player_id, userData) {
       throw new Error(`User account with player ID ${player_id} not found`);
     }
     
-    // Parse JSON fields for return
-    if (user.preferences) {
-      try {
-        user.preferences = JSON.parse(user.preferences);
-      } catch (e) {
-        logger.warn(`Failed to parse preferences for user ${user.player_id}`);
-      }
-    }
-    
-    if (user.raw_data) {
-      try {
-        user.raw_data = JSON.parse(user.raw_data);
-      } catch (e) {
-        logger.warn(`Failed to parse raw_data for user ${user.player_id}`);
-      }
-    }
+    parseJsonFields(user, ['preferences', 'raw_data'], `user ${user.player_id}`);
     
     logger.info(`Updated user account with player ID: ${player_id}`);
     return user;

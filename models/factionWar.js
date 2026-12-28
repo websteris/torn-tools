@@ -5,6 +5,7 @@
 
 const db = require('../db');
 const logger = require('../utils/logger').logger;
+const { parseJsonFields } = require('../utils/parse-json-fields');
 
 /**
  * Get all faction wars
@@ -102,14 +103,7 @@ async function createFactionWar(warData) {
     
     const [war] = await db('faction_wars').insert(dataToInsert).returning('*');
     
-    // Parse raw_data for return
-    if (war.raw_data) {
-      try {
-        war.raw_data = JSON.parse(war.raw_data);
-      } catch (e) {
-        logger.warn(`Failed to parse raw_data for war between ${war.faction_id} and ${war.opponent_id}`);
-      }
-    }
+    parseJsonFields(war, ['raw_data'], `war between ${war.faction_id} and ${war.opponent_id}`);
     
     logger.info(`Created faction war: ${warData.faction_id} vs ${warData.opponent_id}`);
     return war;
@@ -145,14 +139,7 @@ async function updateFactionWar(factionId, opponentId, warData) {
       throw new Error(`Faction war between ${factionId} and ${opponentId} not found`);
     }
     
-    // Parse raw_data for return
-    if (war.raw_data) {
-      try {
-        war.raw_data = JSON.parse(war.raw_data);
-      } catch (e) {
-        logger.warn(`Failed to parse raw_data for war between ${war.faction_id} and ${war.opponent_id}`);
-      }
-    }
+    parseJsonFields(war, ['raw_data'], `war between ${war.faction_id} and ${war.opponent_id}`);
     
     logger.info(`Updated faction war between ${factionId} and ${opponentId}`);
     return war;

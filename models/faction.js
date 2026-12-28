@@ -5,6 +5,7 @@
 
 const db = require('../db');
 const logger = require('../utils/logger').logger;
+const { parseJsonFields } = require('../utils/parse-json-fields');
 
 /**
  * Get all factions
@@ -82,14 +83,7 @@ async function createFaction(factionData) {
     
     const [faction] = await db('factions').insert(dataToInsert).returning('*');
     
-    // Parse raw_data for return
-    if (faction.raw_data) {
-      try {
-        faction.raw_data = JSON.parse(faction.raw_data);
-      } catch (e) {
-        logger.warn(`Failed to parse raw_data for faction ${faction.id}`);
-      }
-    }
+    parseJsonFields(faction, ['raw_data'], `faction ${faction.id}`);
     
     logger.info(`Created faction: ${factionData.name} (ID: ${factionData.id})`);
     return faction;
@@ -124,14 +118,7 @@ async function updateFaction(id, factionData) {
       throw new Error(`Faction with ID ${id} not found`);
     }
     
-    // Parse raw_data for return
-    if (faction.raw_data) {
-      try {
-        faction.raw_data = JSON.parse(faction.raw_data);
-      } catch (e) {
-        logger.warn(`Failed to parse raw_data for faction ${faction.id}`);
-      }
-    }
+    parseJsonFields(faction, ['raw_data'], `faction ${faction.id}`);
     
     logger.info(`Updated faction with ID: ${id}`);
     return faction;

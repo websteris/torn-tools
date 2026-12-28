@@ -139,6 +139,15 @@ are never blocked.
   ```bash
   npm run test:coverage
   ```
+- Run the integration tests:
+  ```bash
+  TEST_DB_NAME=torn_dashboard_test npm run test:integration
+  ```
+  They use a real Postgres and **drop all tables in that database**, so its name has to
+  contain `test`. Host, port and login come from `TEST_DB_HOST`, `TEST_DB_PORT`,
+  `TEST_DB_USER` and `TEST_DB_PASSWORD`. Requests to the real Torn are only sent with
+  `RUN_API_TESTS=true` and your key in `TORN_API_KEY`. Whatever is not set up is skipped,
+  with the reason.
 
 ## Environment Variables
 - `NODE_ENV`: Set to `development`, `test`, or `production`.

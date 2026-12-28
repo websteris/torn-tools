@@ -18,6 +18,7 @@ class PollingService {
   constructor() {
     this.apiClient = new TornApiClient();
     this.pollingIntervals = {};
+    this.openPolls = new Set(); // schedule names whose poll is still running
     this.isRunning = false;
     
     // Define polling schedules (in milliseconds)
@@ -80,43 +81,48 @@ class PollingService {
    * @private
    */
   _setupPolling() {
-    // Setup user data polling
-    this.pollingIntervals.user_basic = setInterval(() => {
-      this._pollUserData(['profile', 'personalstats']);
-    }, this.schedules.user_basic);
+    // User data
+    this._pollEvery('user_basic', () => this._pollUserData(['profile', 'personalstats']));
+    this._pollEvery('user_cooldowns', () => this._pollUserData(['cooldowns']));
+    this._pollEvery('user_bars', () => this._pollUserData(['bars']));
+    this._pollEvery('user_travel', () => this._pollUserData(['travel']));
+    this._pollEvery('user_events', () => this._pollUserData(['events']));
     
-    this.pollingIntervals.user_cooldowns = setInterval(() => {
-      this._pollUserData(['cooldowns']);
-    }, this.schedules.user_cooldowns);
+    // Faction data
+    this._pollEvery('faction_basic', () => this._pollFactionData(['basic']));
     
-    this.pollingIntervals.user_bars = setInterval(() => {
-      this._pollUserData(['bars']);
-    }, this.schedules.user_bars);
-    
-    this.pollingIntervals.user_travel = setInterval(() => {
-      this._pollUserData(['travel']);
-    }, this.schedules.user_travel);
-    
-    this.pollingIntervals.user_events = setInterval(() => {
-      this._pollUserData(['events']);
-    }, this.schedules.user_events);
-    
-    // Setup faction data polling
-    this.pollingIntervals.faction_basic = setInterval(() => {
-      this._pollFactionData(['basic']);
-    }, this.schedules.faction_basic);
-    
-    // Setup Torn data polling
-    this.pollingIntervals.torn_items = setInterval(() => {
-      this._pollTornData(['items']);
-    }, this.schedules.torn_items);
-    
-    this.pollingIntervals.torn_stats = setInterval(() => {
-      this._pollTornData(['stats']);
-    }, this.schedules.torn_stats);
+    // Torn data
+    this._pollEvery('torn_items', () => this._pollTornData(['items']));
+    this._pollEvery('torn_stats', () => this._pollTornData(['stats']));
     
     // Run initial polling
     this._initialPoll();
+  }
+
+  /**
+   * Run a poll at its schedule's interval, but never on top of itself. Users are
+   * asked one after the other, so while Torn is down (10 s timeout each) a poll
+   * takes longer than its interval, and more and more of them would run at once.
+   * @param {string} name - Key in this.schedules
+   * @param {Function} poll - Returns a promise that settles when the poll is done
+   * @private
+   */
+  _pollEvery(name, poll) {
+    this.pollingIntervals[name] = setInterval(async () => {
+      if (this.openPolls.has(name)) {
+        logger.warn(`Skipping poll ${name}: the previous one is still running`);
+        return;
+      }
+      
+      this.openPolls.add(name);
+      try {
+        await poll();
+      } catch (error) {
+        logger.error(`Error in poll ${name}: ${error.message}`);
+      } finally {
+        this.openPolls.delete(name);
+      }
+    }, this.schedules[name]);
   }
 
   /**

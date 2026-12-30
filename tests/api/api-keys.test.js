@@ -51,7 +51,8 @@ describe('API: /api/keys requires authentication (#36)', () => {
   });
 
   test.each(ROUTES)('%s %s with an invalid token -> 401', async (method, path) => {
-    authService.verifyToken.mockRejectedValue(new Error('jwt expired'));
+    authService.verifyToken.mockRejectedValue(
+      Object.assign(new Error('jwt expired'), { code: 'INVALID_SESSION' }));
     const res = await request(app)[method](path).set('Cookie', COOKIE).send({});
     expect(res.status).toBe(401);
   });

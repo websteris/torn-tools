@@ -69,7 +69,8 @@ describe('Module: AuthMiddleware', () => {
     // verifyToken throws on a bad signature / expiry / missing user. That's a
     // client problem -> 401, not a server error.
     req.cookies.session_token = 'invalid_token';
-    authService.verifyToken.mockRejectedValue(new Error('jwt expired'));
+    authService.verifyToken.mockRejectedValue(
+      Object.assign(new Error('jwt expired'), { code: 'INVALID_SESSION' }));
 
     await authenticate(req, res, next);
 

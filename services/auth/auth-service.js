@@ -118,17 +118,22 @@ async function loginUser(credentials) {
  * Verify a JWT token
  * @param {string} token - JWT token
  * @returns {Promise<Object>} User data
- * @throws {Error} If token is invalid or user not found
+ * @throws {Error} code INVALID_SESSION: the token is invalid or expired, or its
+ *   user is gone. Any other error (the database) says nothing about the token.
  */
 async function verifyToken(token) {
+  let tokenAccepted = false;
   try {
     // Verify token
     const decoded = jwt.verify(token, JWT_SECRET);
     
     // Get user data
+    tokenAccepted = true;
     const user = await userAccountModel.getUserAccountById(decoded.player_id);
     if (!user) {
-      throw new Error('User not found');
+      const err = new Error('User not found');
+      err.code = 'INVALID_SESSION';
+      throw err;
     }
     
     // Remove sensitive data before returning
@@ -136,6 +141,7 @@ async function verifyToken(token) {
     
     return userWithoutPassword;
   } catch (error) {
+    if (!tokenAccepted) error.code = 'INVALID_SESSION';
     logger.error(`Error verifying token: ${error.message}`);
     throw error;
   }

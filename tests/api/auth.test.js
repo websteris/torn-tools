@@ -120,7 +120,8 @@ describe('API: auth session endpoints', () => {
   });
 
   test('GET /api/auth/profile with an invalid token -> 401', async () => {
-    authService.verifyToken.mockRejectedValue(new Error('jwt expired'));
+    authService.verifyToken.mockRejectedValue(
+      Object.assign(new Error('jwt expired'), { code: 'INVALID_SESSION' }));
     const res = await request(app).get('/api/auth/profile').set('Cookie', 'session_token=bad');
     expect(res.status).toBe(401);
   });

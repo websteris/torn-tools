@@ -24,9 +24,12 @@ async function authenticate(req, res, next) {
   let user;
   try {
     // verifyToken checks the JWT signature/expiry and loads the account; it
-    // throws on an invalid/expired token or a missing user.
+    // throws INVALID_SESSION on an invalid/expired token or a missing user.
     user = await authService.verifyToken(sessionToken);
   } catch (error) {
+    // The database did not answer: the session may be fine, so keep the cookie.
+    if (error.code !== 'INVALID_SESSION') return next(error);
+
     // An invalid/expired token is a 401, not a server error — clear the stale
     // cookie so the client re-authenticates.
     res.clearCookie('session_token');

@@ -61,3 +61,9 @@ describe('API: GET /api/data/faction/:factionId', () => {
     expect(res.status).toBe(401);
   });
 });
+
+test('selections are trimmed and repeated ones dropped before they are used', async () => {
+  dataService.getUserData.mockResolvedValue({});
+  await request(app).get('/api/data/user?selections=bars,%20travel,bars').set('Cookie', COOKIE);
+  expect(dataService.getUserData.mock.calls[0][2]).toEqual(['bars', 'travel']);
+});

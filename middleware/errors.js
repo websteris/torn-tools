@@ -52,6 +52,7 @@ class AppError extends Error {
 const validationError = (message, field) => new AppError('VALIDATION_ERROR', message, { field });
 const unauthenticated = (message = 'Authentication required') => new AppError('UNAUTHENTICATED', message);
 const forbidden = (message = 'Forbidden') => new AppError('FORBIDDEN', message);
+const noApiKey = () => forbidden('No active Torn API key: add one first, or switch one on');
 const notFound = (message = 'Resource not found') => new AppError('NOT_FOUND', message);
 const rateLimited = (message = 'Too many requests') => new AppError('RATE_LIMITED', message);
 const tornApiError = (message = 'Upstream Torn API error') => new AppError('TORN_API_ERROR', message);
@@ -99,6 +100,7 @@ module.exports = {
   validationError,
   unauthenticated,
   forbidden,
+  noApiKey,
   notFound,
   rateLimited,
   tornApiError,

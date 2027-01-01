@@ -4,6 +4,7 @@
  */
 
 // Dependencies
+const crypto = require('crypto');
 const axios = require('axios');
 const NodeCache = require('node-cache');
 const keyGuard = require('./key-guard');
@@ -11,7 +12,6 @@ const rateLimiter = require('./rate-limiter');
 const { promisify } = require('util');
 const { logger } = require('../../utils/logger');
 const config = require('../../config/api-config');
-const fetch = require('node-fetch');
 
 /**
  * TornApiClient class to handle all API interactions with rate limiting and caching
@@ -22,11 +22,13 @@ class TornApiClient {
    * @param {Object} options - Configuration options
    * @param {string} options.baseUrl - Base URL for Torn API
    * @param {number} options.defaultTtl - Default cache TTL in seconds
+   * @param {boolean} [options.useCache=true] - false: never answer from memory
    * @param {number} options.rateLimit - Maximum requests per minute
    * @param {number} options.timeout - Request timeout in milliseconds
    */
   constructor(options = {}) {
     this.baseUrl = options.baseUrl || config.tornApi.baseUrl || 'https://api.torn.com';
+    this.useCache = options.useCache !== false;
     this.cache = new NodeCache({ 
       stdTTL: options.defaultTtl || config.tornApi.cacheTtl || 60,
       checkperiod: 120
@@ -95,7 +97,7 @@ class TornApiClient {
     const cacheKey = this._getCacheKey(url, apiKey);
 
     // Check cache first unless bypass is requested
-    if (!bypassCache) {
+    if (this.useCache && !bypassCache) {
       const cachedData = this.cache.get(cacheKey);
       if (cachedData) {
         logger.debug(`Cache hit for ${url}`);
@@ -128,7 +130,7 @@ class TornApiClient {
       keyGuard.noteAnswer(apiKey, url, response.data && response.data.error);
 
       // Cache successful responses
-      if (response.data && !response.data.error) {
+      if (this.useCache && response.data && !response.data.error) {
         this.cache.set(
           cacheKey, 
           response.data, 
@@ -244,10 +246,10 @@ class TornApiClient {
    * @returns {string} Cache key
    */
   _getCacheKey(url, apiKey) {
-    // Include part of the API key in the cache key to separate caches by user
-    // but don't include the full key for security reasons
-    const apiKeyPrefix = apiKey.substring(0, 8);
-    return `${apiKeyPrefix}:${url}`;
+    // A hash separates the caches by key without keeping the key itself. The
+    // first 8 characters did not: two keys can start alike.
+    const keyHash = crypto.createHash('sha256').update(apiKey).digest('hex');
+    return `${keyHash}:${url}`;
   }
 
   /**
@@ -401,18 +403,26 @@ const getApiKey = () => {
  * @param {Array<string>} [selections] - Optional selections to request
  * @returns {Promise<Object>} User data
  */
+// A shared hardened client so the standalone helpers get _buildUrl's origin +
+// per-segment encoding checks (the SSRF fix from #48/#51), plus its rate limiting
+// and caching — instead of the old raw `https://api.torn.com/...${id}` fetch that
+// bypassed all of it (#56). Lazily created; the signatures below are unchanged so
+// data-puller's apiKey-first callers keep working.
+let _sharedClient = null;
+function _client() {
+  if (!_sharedClient) {
+    _sharedClient = new TornApiClient();
+  }
+  return _sharedClient;
+}
+
 async function getUserData(apiKey = getApiKey(), selections = []) {
-  const selectionsParam = selections.length > 0 ? `&selections=${selections.join(',')}` : '';
-  const url = `https://api.torn.com/user/?key=${apiKey}${selectionsParam}`;
-  
-  const response = await fetch(url);
-  const data = await response.json();
-  
-  // Check for API errors
-  if (data.error) {
+  const data = await _client().getUserData(apiKey, selections);
+  // Torn returns application errors as a 200 with an { error } body; preserve the
+  // helpers' original throw-on-error contract that callers rely on.
+  if (data && data.error) {
     throw new Error(`API Error: ${data.error.error}`);
   }
-  
   return data;
 }
 
@@ -422,13 +432,10 @@ async function getUserData(apiKey = getApiKey(), selections = []) {
  * @returns {Promise<Array>} War opponents
  */
 async function getWarOpponents(apiKey = getApiKey()) {
-  const url = `https://api.torn.com/faction/?key=${apiKey}&selections=rankedwars`;
-  
-  const response = await fetch(url);
-  const data = await response.json();
-  
-  // Check for API errors
-  if (data.error) {
+  // faction/?selections=rankedwars, via the hardened client (no id).
+  const data = await _client().getFactionData(apiKey, '', ['rankedwars']);
+
+  if (data && data.error) {
     throw new Error(`API Error: ${data.error.error}`);
   }
 
@@ -437,7 +444,7 @@ async function getWarOpponents(apiKey = getApiKey()) {
   if (Array.isArray(data)) {
     return data;
   }
-  return data.ranked_wars ? Object.values(data.ranked_wars) : [];
+  return data && data.ranked_wars ? Object.values(data.ranked_wars) : [];
 }
 
 /**
@@ -448,13 +455,9 @@ async function getWarOpponents(apiKey = getApiKey()) {
  * @returns {Promise<Object>} Faction data
  */
 async function getFactionData(apiKey = getApiKey(), factionId = '', selections = []) {
-  const selectionsParam = selections.length > 0 ? `&selections=${selections.join(',')}` : '';
-  const url = `https://api.torn.com/faction/${factionId}?key=${apiKey}${selectionsParam}`;
+  const data = await _client().getFactionData(apiKey, factionId, selections);
 
-  const response = await fetch(url);
-  const data = await response.json();
-
-  if (data.error) {
+  if (data && data.error) {
     throw new Error(`API Error: ${data.error.error}`);
   }
 

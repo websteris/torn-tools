@@ -185,6 +185,28 @@ test('a ranked war is active for both sides, whoever was polled last', async () 
   expect((await warTracker.getWarHistory(1000)).map((war) => war.war_id)).toEqual([501]);
 });
 
+test('raid and territory scores belong to the faction asked for, whoever was polled last', async () => {
+  const { raids, territory } = allWars();
+  wars[1000] = { ...noWars(), raids, territory };
+  wars[3000] = { ...noWars(), raids };
+  wars[4000] = { ...noWars(), territory };
+  const view = (list) => list.map((war) => [war.war_type, war.score, war.assaulting, war.defending]).sort();
+  const opponents = async (id) => (await warTracker.getWarOpponents(id))
+    .map((o) => [o.opponent_id, o.opponent_name, o.user_score, o.opponent_score]).sort();
+
+  for (const order of [[1000, 3000, 4000], [4000, 3000, 1000]]) {
+    for (const id of order) await poller.pollFactionData(id, newKey());
+
+    expect(view(await warTracker.getActiveWars(1000))).toEqual([['raid', 40, 1, 0], ['territory', 222, 0, 1]]);
+    expect(view(await warTracker.getWarHistory(3000))).toEqual([['raid', 20, 0, 1]]);
+    expect(view(await warTracker.getActiveWars(4000))).toEqual([['territory', 111, 1, 0]]);
+    expect(await opponents(1000)).toEqual([[3000, 'Faction 3000', 40, 20], [4000, 'Faction 4000', 222, 111]]);
+    expect(await opponents(3000)).toEqual([[1000, 'Faction 1000', 20, 40]]);
+  }
+  const details = await warTracker.getWarDetails(601, 'raid');
+  expect(details.factions.map((side) => [side.faction_id, side.score])).toEqual([[1000, 40], [3000, 20]]);
+});
+
 test('a war Torn no longer lists is ended, wars of other factions are not', async () => {
   wars[1000] = allWars();
   wars[8000] = { ...noWars(), raids: [{ ...allWars().raids[0], war_id: 602,

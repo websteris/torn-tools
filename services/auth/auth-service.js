@@ -7,9 +7,13 @@ const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
 const userAccountModel = require('../../models/userAccount');
 const logger = require('../../utils/logger').logger;
+const { requireSecret } = require('../../utils/secret');
 
-// JWT secret key - should be in environment variables in production
-const JWT_SECRET = process.env.JWT_SECRET || 'torn-dashboard-secret-key';
+// JWT signing key. Required from the environment; in production a missing value
+// is fatal rather than silently falling back to a committed (public) default,
+// which would let anyone forge a valid token. See utils/secret.js.
+const JWT_SECRET = requireSecret('JWT_SECRET');
+const JWT_ALGORITHM = 'HS256'; // jwt.sign default; pin on verify to reject alg confusion
 const JWT_EXPIRATION = '24h';
 const SALT_ROUNDS = 10;
 
@@ -26,12 +30,13 @@ function invalidCredentials() {
  * Register a new user
  * @param {Object} userData - User data
  * @param {number} userData.player_id - Torn player ID
- * @param {string} userData.name - User's name
+ * @param {string} [userData.name] - User's name, the username when left out
  * @param {string} userData.username - Username for login
  * @param {string} userData.password - Password (will be hashed)
  * @param {Object} [userData.preferences] - User preferences
  * @returns {Promise<Object>} Created user (without password)
- * @throws {Error} If user already exists
+ * @throws {Error} code USER_EXISTS: this player already has an account
+ * @throws {Error} code USERNAME_TAKEN: another player uses this username
  */
 async function registerUser(userData) {
   try {
@@ -45,6 +50,12 @@ async function registerUser(userData) {
       err.code = 'USER_EXISTS';
       throw err;
     }
+    if (await userAccountModel.getUserAccountByUsername(userData.username)) {
+      const err = new Error('Username already taken');
+      err.code = 'USERNAME_TAKEN';
+      throw err;
+    }
+    const name = userData.name || userData.username;
     
     // Hash the password
     const password_hash = await bcrypt.hash(userData.password, SALT_ROUNDS);
@@ -52,11 +63,11 @@ async function registerUser(userData) {
     // Create the user
     const user = await userAccountModel.createUserAccount({
       player_id: userData.player_id,
-      name: userData.name,
+      name,
       username: userData.username,
       password_hash,
       preferences: userData.preferences || {},
-      raw_data: { player_id: userData.player_id, name: userData.name }
+      raw_data: { player_id: userData.player_id, name }
     });
     
     // Remove sensitive data before returning
@@ -97,7 +108,7 @@ async function loginUser(credentials) {
     const token = jwt.sign(
       { player_id: user.player_id },
       JWT_SECRET,
-      { expiresIn: JWT_EXPIRATION }
+      { expiresIn: JWT_EXPIRATION, algorithm: JWT_ALGORITHM }
     );
     
     // Remove sensitive data before returning
@@ -122,8 +133,9 @@ async function loginUser(credentials) {
  */
 async function verifyToken(token) {
   try {
-    // Verify token
-    const decoded = jwt.verify(token, JWT_SECRET);
+    // Verify token — pin the algorithm so a token is only accepted if signed
+    // with our HMAC secret (rejects `alg: none` and algorithm-confusion tokens).
+    const decoded = jwt.verify(token, JWT_SECRET, { algorithms: [JWT_ALGORITHM] });
     
     // Get user data
     const user = await userAccountModel.getUserAccountById(decoded.player_id);

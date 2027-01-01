@@ -59,6 +59,7 @@ describe('api-keys: a forced DB failure does not leak internals on 5xx', () => {
   });
 
   test('POST /api/keys/:id/verify', async () => {
+    apiKeyModel.findById.mockResolvedValue({ id: 5, active: 1 });
     apiKeyModel.getKeyValue.mockRejectedValue(new Error(SECRET_INTERNALS));
     const res = await request(app).post('/api/keys/5/verify').set('Cookie', COOKIE).send({});
     assertNoLeak(res, SECRET_INTERNALS);

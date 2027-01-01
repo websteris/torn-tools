@@ -6,17 +6,19 @@
 const TornApiClient = require('../torn-api/client');
 const { assertTornOk } = require('../torn-api/assert-ok');
 const apiKeyModel = require('../../db/models/api-key');
-const userModel = require('../../db/models/user');
+const keyGuard = require('../torn-api/key-guard');
 const { logger } = require('../../utils/logger');
 const { getConnection } = require('../../db/schema');
-const { writeCachedRow } = require('../../db/cached-data');
+const { writeCachedRow, expirationMs } = require('../../db/cached-data');
 
 /**
  * Polling Service for Torn API data
  */
 class PollingService {
   constructor() {
-    this.apiClient = new TornApiClient();
+    // The client keeps answers in memory for 60 s, longer than the 30 s between
+    // two polls of bars: every other poll stored the old answer again as new.
+    this.apiClient = new TornApiClient({ useCache: false });
     this.pollingIntervals = {};
     this.openPolls = new Set(); // schedule names whose poll is still running
     this.isRunning = false;
@@ -247,154 +249,155 @@ class PollingService {
   }
 
   /**
-   * Get active users with API keys
-   * @returns {Promise<Array<Object>>} Array of active users with API keys
+   * Get every user with an active API key, each user once.
+   *
+   * api_keys.user_id is the account's player ID. Accounts live in Postgres; the
+   * SQLite users table has no rows, so joining it found nobody to poll.
+   * A user is polled with their oldest key that works: always the same one,
+   * because keys can differ in what they may read. Users whose keys Torn has all
+   * refused are left out.
+   * @returns {Promise<Array<{id: number, apiKey: string}>>}
    * @private
    */
   async _getActiveUsers() {
-    try {
-      // This is a simplified version - in a real implementation, 
-      // you would need to fetch users and their API keys from the database
-      return new Promise((resolve, reject) => {
-        const db = getConnection();
-        
-        db.all(`
-          SELECT u.id, u.username, u.torn_id, k.key_value
-          FROM users u
-          JOIN api_keys k ON u.id = k.user_id
-          WHERE k.active = 1
-          LIMIT 100
-        `, [], async (err, rows) => {
-          db.close();
-          
-          if (err) {
-            logger.error(`Error getting active users: ${err.message}`);
-            reject(err);
-            return;
-          }
-          
-          // Decrypt API keys
-          const activeUsers = [];
-          for (const row of rows) {
-            try {
-              const apiKey = await apiKeyModel.getKeyValue(row.id, row.id);
-              activeUsers.push({
-                id: row.id,
-                username: row.username,
-                torn_id: row.torn_id,
-                apiKey
-              });
-            } catch (error) {
-              logger.error(`Error decrypting API key for user ${row.id}: ${error.message}`);
-              // Skip this user
-            }
-          }
-          
-          resolve(activeUsers);
-        });
+    const rows = await new Promise((resolve, reject) => {
+      const db = getConnection();
+
+      db.all(`
+        SELECT id AS key_id, user_id
+        FROM api_keys
+        WHERE active = 1
+        ORDER BY id
+      `, [], (err, result) => {
+        db.close();
+
+        if (err) {
+          logger.error(`Error getting active users: ${err.message}`);
+          reject(err);
+          return;
+        }
+        resolve(result);
       });
-    } catch (error) {
-      logger.error(`Error getting active users: ${error.message}`);
-      return [];
+    });
+
+    // getKeyValue wants the api_keys ROW id and its owner's user id (#55).
+    const users = new Map();
+    for (const row of rows) {
+      if (users.has(row.user_id)) continue;
+      try {
+        const apiKey = await apiKeyModel.getKeyValue(row.key_id, row.user_id);
+        if (keyGuard.isKeyPaused(apiKey)) continue;
+        users.set(row.user_id, { id: row.user_id, apiKey });
+      } catch (error) {
+        logger.error(`Error decrypting API key for user ${row.user_id}: ${error.message}`);
+      }
     }
+    return [...users.values()];
   }
 
   /**
-   * Get unique active factions
+   * Get the factions of all users with an active API key, each faction once.
+   *
+   * The users table does not say which faction a user is in; Torn's profile
+   * does, and _pollUserData stores it in cached_data. The newest stored profile
+   * counts even after it expired: it is the last faction we know of.
    * @returns {Promise<Array<Object>>} Array of unique factions with API keys
    * @private
    */
   async _getActiveFactions() {
-    try {
-      // This is a simplified version - in a real implementation,
-      // you would need to fetch unique factions from the database
-      return new Promise((resolve, reject) => {
-        const db = getConnection();
-        
-        db.all(`
-          SELECT DISTINCT u.faction_id, u.faction_name, k.key_value
-          FROM users u
-          JOIN api_keys k ON u.id = k.user_id
-          WHERE u.faction_id IS NOT NULL AND k.active = 1
-          LIMIT 100
-        `, [], async (err, rows) => {
-          db.close();
-          
-          if (err) {
-            logger.error(`Error getting active factions: ${err.message}`);
-            reject(err);
-            return;
-          }
-          
-          // Decrypt API keys
-          const activeFactions = [];
-          for (const row of rows) {
-            try {
-              const apiKey = await apiKeyModel.getKeyValue(row.id, row.id);
-              activeFactions.push({
-                faction_id: row.faction_id,
-                faction_name: row.faction_name,
-                apiKey
-              });
-            } catch (error) {
-              logger.error(`Error decrypting API key for faction ${row.faction_id}: ${error.message}`);
-              // Skip this faction
-            }
-          }
-          
-          resolve(activeFactions);
-        });
+    const rows = await new Promise((resolve, reject) => {
+      const db = getConnection();
+
+      // json_extract gives 0 for a user without a faction, and NULL for cached
+      // selections that hold no profile.
+      db.all(`
+        SELECT p.faction_id, p.faction_name, k.user_id, k.id AS key_id
+        FROM api_keys k
+        JOIN (
+          SELECT user_id,
+                 json_extract(data, '$.faction.faction_id') AS faction_id,
+                 json_extract(data, '$.faction.faction_name') AS faction_name,
+                 ROW_NUMBER() OVER (
+                   PARTITION BY user_id ORDER BY datetime(created_at) DESC, id DESC
+                 ) AS age_rank
+          FROM cached_data
+          WHERE user_id > 0
+            AND data_type LIKE 'user!_%' ESCAPE '!'
+            AND CASE WHEN json_valid(data)
+                  THEN json_extract(data, '$.faction.faction_id') END IS NOT NULL
+        ) p ON p.user_id = k.user_id AND p.age_rank = 1
+        WHERE k.active = 1 AND p.faction_id > 0
+        ORDER BY k.id
+      `, [], (err, result) => {
+        db.close();
+
+        if (err) {
+          logger.error(`Error getting active factions: ${err.message}`);
+          reject(err);
+          return;
+        }
+        resolve(result);
       });
-    } catch (error) {
-      logger.error(`Error getting active factions: ${error.message}`);
-      return [];
+    });
+
+    // Any member's key can poll the faction: use the first one that decrypts and
+    // that Torn has not refused.
+    // getKeyValue wants the api_keys ROW id and its owner's user id (#55).
+    const factions = new Map();
+    for (const row of rows) {
+      if (factions.has(row.faction_id)) continue;
+      try {
+        const apiKey = await apiKeyModel.getKeyValue(row.key_id, row.user_id);
+        if (keyGuard.isKeyPaused(apiKey)) continue;
+        factions.set(row.faction_id, {
+          faction_id: row.faction_id,
+          faction_name: row.faction_name,
+          apiKey
+        });
+      } catch (error) {
+        logger.error(`Error decrypting API key for faction ${row.faction_id}: ${error.message}`);
+      }
     }
+    return [...factions.values()];
   }
 
   /**
-   * Get any valid API key
+   * Get one API key for data that is the same for everybody: the oldest active
+   * key that decrypts and that Torn has not refused.
    * @returns {Promise<string|null>} A valid API key or null
    * @private
    */
   async _getAnyValidApiKey() {
-    try {
-      // This is a simplified version - in a real implementation,
-      // you would need to fetch a valid API key from the database
-      return new Promise((resolve, reject) => {
-        const db = getConnection();
-        
-        db.get(`
-          SELECT k.id, k.user_id, k.key_value
-          FROM api_keys k
-          WHERE k.active = 1
-          LIMIT 1
-        `, [], async (err, row) => {
-          db.close();
-          
-          if (err) {
-            logger.error(`Error getting valid API key: ${err.message}`);
-            reject(err);
-            return;
-          }
-          
-          if (!row) {
-            resolve(null);
-            return;
-          }
-          
-          try {
-            const apiKey = await apiKeyModel.getKeyValue(row.id, row.user_id);
-            resolve(apiKey);
-          } catch (error) {
-            logger.error(`Error decrypting API key: ${error.message}`);
-            resolve(null);
-          }
-        });
+    const rows = await new Promise((resolve, reject) => {
+      const db = getConnection();
+
+      db.all(`
+        SELECT id AS key_id, user_id
+        FROM api_keys
+        WHERE active = 1
+        ORDER BY id
+      `, [], (err, result) => {
+        db.close();
+
+        if (err) {
+          logger.error(`Error getting valid API key: ${err.message}`);
+          reject(err);
+          return;
+        }
+        resolve(result);
       });
-    } catch (error) {
-      logger.error(`Error getting valid API key: ${error.message}`);
-      return null;
+    });
+
+    // getKeyValue wants the api_keys ROW id and its owner's user id (#55).
+    for (const row of rows) {
+      try {
+        const apiKey = await apiKeyModel.getKeyValue(row.key_id, row.user_id);
+        if (!keyGuard.isKeyPaused(apiKey)) return apiKey;
+      } catch (error) {
+        logger.error(`Error decrypting API key ${row.key_id}: ${error.message}`);
+      }
     }
+    return null;
   }
 
   /**
@@ -410,7 +413,7 @@ class PollingService {
       const db = getConnection();
       const dataType = `user_${selections.join('_')}`;
       const now = new Date();
-      const expiresAt = new Date(now.getTime() + this._getExpirationTime(dataType));
+      const expiresAt = new Date(now.getTime() + expirationMs(dataType));
       
       // Store data in cached_data table
       return new Promise((resolve, reject) => {
@@ -451,7 +454,7 @@ class PollingService {
       const db = getConnection();
       const dataType = `faction_${factionId}_${selections.join('_')}`;
       const now = new Date();
-      const expiresAt = new Date(now.getTime() + this._getExpirationTime(dataType));
+      const expiresAt = new Date(now.getTime() + expirationMs(dataType));
       
       // Store data in cached_data table
       // Note: we use a special user_id of 0 for global faction data
@@ -492,7 +495,7 @@ class PollingService {
       const db = getConnection();
       const dataType = `torn_${selections.join('_')}`;
       const now = new Date();
-      const expiresAt = new Date(now.getTime() + this._getExpirationTime(dataType));
+      const expiresAt = new Date(now.getTime() + expirationMs(dataType));
       
       // Store data in cached_data table
       // Note: we use a special user_id of 0 for global Torn data
@@ -519,39 +522,6 @@ class PollingService {
     } catch (error) {
       logger.error(`Error storing Torn data: ${error.message}`);
     }
-  }
-
-  /**
-   * Get expiration time for a data type
-   * @param {string} dataType - Type of data
-   * @returns {number} Expiration time in milliseconds
-   * @private
-   */
-  _getExpirationTime(dataType) {
-    // Default to 5 minutes
-    const defaultExpiration = 5 * 60 * 1000;
-    
-    if (dataType.startsWith('user_cooldowns') || dataType.startsWith('user_bars')) {
-      return 30 * 1000; // 30 seconds
-    }
-    
-    if (dataType.startsWith('user_travel') || dataType.startsWith('user_events')) {
-      return 60 * 1000; // 1 minute
-    }
-    
-    if (dataType.startsWith('user_')) {
-      return 5 * 60 * 1000; // 5 minutes
-    }
-    
-    if (dataType.startsWith('faction_')) {
-      return 10 * 60 * 1000; // 10 minutes
-    }
-    
-    if (dataType.startsWith('torn_')) {
-      return 60 * 60 * 1000; // 1 hour
-    }
-    
-    return defaultExpiration;
   }
 }
 

@@ -75,12 +75,17 @@ describe('scheduling', () => {
 });
 
 describe('DB-reader helpers', () => {
-  test('_getActiveUsers maps rows + decrypted keys', async () => {
-    getConnection.mockReturnValue(fakeDb({ allRows: [{ id: 1, username: 'u', torn_id: 5 }] }));
+  test('_getActiveUsers decrypts with (api_keys.id, user_id) and keeps the user', async () => {
+    getConnection.mockReturnValue(fakeDb({
+      allRows: [{ user_id: 1, key_id: 10 }],
+    }));
     apiKeyModel.getKeyValue.mockResolvedValue('k');
     await expect(polling._getActiveUsers()).resolves.toEqual([
-      { id: 1, username: 'u', torn_id: 5, apiKey: 'k' },
+      { id: 1, apiKey: 'k' },
     ]);
+    // The bug (#55): getKeyValue was called (user_id, user_id) — the KEY row id
+    // must be the api_keys.id (key_id), with the user id second.
+    expect(apiKeyModel.getKeyValue).toHaveBeenCalledWith(10, 1);
   });
 
   test('_getActiveUsers resolves [] when there are no rows', async () => {
@@ -94,17 +99,31 @@ describe('DB-reader helpers', () => {
   });
 
   test('_getAnyValidApiKey returns the decrypted key for a row, null for none', async () => {
-    getConnection.mockReturnValue(fakeDb({ getRow: { id: 1, user_id: 1, key_value: 'x' } }));
+    getConnection.mockReturnValue(fakeDb({ allRows: [{ key_id: 1, user_id: 2 }] }));
     apiKeyModel.getKeyValue.mockResolvedValue('K');
     await expect(polling._getAnyValidApiKey()).resolves.toBe('K');
+    expect(apiKeyModel.getKeyValue).toHaveBeenCalledWith(1, 2);
 
-    getConnection.mockReturnValue(fakeDb({ getRow: null }));
+    getConnection.mockReturnValue(fakeDb({ allRows: [] }));
     await expect(polling._getAnyValidApiKey()).resolves.toBeNull();
   });
 
   test('_getActiveFactions resolves an array without throwing', async () => {
     getConnection.mockReturnValue(fakeDb({ allRows: [] }));
     await expect(polling._getActiveFactions()).resolves.toEqual(expect.any(Array));
+  });
+
+  test('_getActiveFactions decrypts with (api_keys.id, user_id) and keeps the faction', async () => {
+    getConnection.mockReturnValue(fakeDb({
+      allRows: [{ faction_id: 500, faction_name: 'F', user_id: 1, key_id: 10 }],
+    }));
+    apiKeyModel.getKeyValue.mockResolvedValue('k');
+    await expect(polling._getActiveFactions()).resolves.toEqual([
+      { faction_id: 500, faction_name: 'F', apiKey: 'k' },
+    ]);
+    // The bug (#55): getKeyValue got row.id (undefined) twice -> always "not
+    // found" -> every faction silently skipped. Must be (key_id, user_id).
+    expect(apiKeyModel.getKeyValue).toHaveBeenCalledWith(10, 1);
   });
 });
 

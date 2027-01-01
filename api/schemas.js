@@ -7,6 +7,8 @@
 const { z } = require('zod');
 
 const positiveInt = z.coerce.number().int().positive();
+// player_id is a 32-bit column; a larger number would only fail at the insert.
+const playerId = positiveInt.max(2_147_483_647);
 const WAR_TYPES = ['territory', 'raid', 'ranked'];
 
 // Data selections that may be forwarded toward the Torn API — an allowlist so an
@@ -58,7 +60,7 @@ const schemas = {
   registerBody: z.object({
     username: z.string().min(1).max(100),
     password: z.string().min(1),
-    player_id: positiveInt.optional(),
+    player_id: playerId, // the account's id, so there is no account without one
     name: z.string().max(100).optional(),
   }),
   loginBody: z.object({
